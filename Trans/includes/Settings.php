@@ -3,6 +3,8 @@
  * Trang Settings → Trans.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -568,7 +570,6 @@ final class Settings {
 		echo '<button type="submit" class="button" form="trans-check-connection">' . esc_html__( 'Kiểm tra kết nối', 'trans' ) . '</button>';
 		echo '</div>';
 		echo '<p id="trans-connection-detail" class="description">' . esc_html( $view['detail'] ) . '</p>';
-		echo '<p id="trans-connection-tokens" class="description"' . ( '' === $view['tokens'] ? ' hidden' : '' ) . '>' . esc_html( $view['tokens'] ) . '</p>';
 		echo '<p class="description">' . esc_html__( 'Kiểm tra dùng cấu hình đã lưu.', 'trans' ) . '</p>';
 		if ( is_string( $flash ) && '' !== $flash ) {
 			delete_transient( self::notice_key() );
@@ -604,7 +605,7 @@ final class Settings {
 	}
 
 	/**
-	 * @return array{state: string, title: string, detail: string, tokens: string}
+	 * @return array{state: string, title: string, detail: string}
 	 */
 	private static function connection_view(): array {
 		$block = Credentials::sending_block();
@@ -613,7 +614,6 @@ final class Settings {
 				'state'  => 'off',
 				'title'  => __( 'Chưa cấu hình', 'trans' ),
 				'detail' => $block['message'],
-				'tokens' => '',
 			);
 		}
 
@@ -623,7 +623,6 @@ final class Settings {
 				'state'  => 'unchecked',
 				'title'  => __( 'Chưa kiểm tra', 'trans' ),
 				'detail' => __( 'Chưa có kết quả kiểm tra cho cấu hình đã lưu.', 'trans' ),
-				'tokens' => '',
 			);
 		}
 
@@ -634,26 +633,14 @@ final class Settings {
 				'state'  => 'stale',
 				'title'  => __( 'Chưa kiểm tra', 'trans' ),
 				'detail' => __( 'Kết quả kiểm tra cũ hết hiệu lực vì endpoint, model hoặc key đã đổi.', 'trans' ),
-				'tokens' => '',
 			);
 		}
 
 		if ( 'ok' === ( $record['code'] ?? '' ) ) {
-			$tokens = '';
-			if ( ! empty( $record['prompt_tokens'] ) || ! empty( $record['completion_tokens'] ) ) {
-				$tokens = sprintf(
-					/* translators: 1: prompt tokens, 2: completion tokens. */
-					__( 'Token: %1$d prompt, %2$d completion.', 'trans' ),
-					(int) $record['prompt_tokens'],
-					(int) $record['completion_tokens']
-				);
-			}
-
 			return array(
 				'state'  => 'ok',
 				'title'  => __( 'Thành công', 'trans' ),
 				'detail' => __( 'Kết nối Chat Completions thành công.', 'trans' ),
-				'tokens' => $tokens,
 			);
 		}
 
@@ -663,7 +650,6 @@ final class Settings {
 			'state'  => 'error',
 			'title'  => __( 'Lỗi', 'trans' ),
 			'detail' => $message,
-			'tokens' => '',
 		);
 	}
 

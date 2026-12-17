@@ -6,11 +6,15 @@
  *   wp eval-file wp-content/plugins/Trans/tests/m3s-canonical-links-runner.php
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit( 1 );
 }
+
+require_once __DIR__ . '/_bootstrap-fake.php';
 
 $failures = 0;
 $assert   = static function ( bool $ok, string $label ) use ( &$failures ): void {

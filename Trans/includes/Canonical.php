@@ -3,6 +3,8 @@
  * Một nguồn canonical: Rank Math. Tắt bản trùng từ child theme / core.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

@@ -4,11 +4,15 @@
  * Không gọi API dịch thật. Khôi phục option/giá kể cả khi assert fail.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/_bootstrap-fake.php';
 
 if ( ! defined( 'TRANS_USE_FAKE_PROVIDER' ) ) {
 	define( 'TRANS_USE_FAKE_PROVIDER', true );
@@ -29,8 +33,6 @@ function trans_m4_assert( $condition, string $name ): void {
 	echo "FAIL {$name}\n";
 }
 
-$prices_backup  = get_option( \Trans\ModelPrices::OPTION, null );
-$budget_backup  = get_option( 'trans_default_budget_micros', null );
 $schema_before  = (int) get_option( \Trans\Schema::OPTION, 0 );
 
 $baseline_meta = array();
@@ -46,18 +48,7 @@ foreach ( array( 97, 334, 578, 579, 936, 937 ) as $keep ) {
 		: null;
 }
 
-$GLOBALS['trans_m4_cleanup'] = static function () use ( $prices_backup, $budget_backup ): void {
-	if ( null === $prices_backup ) {
-		delete_option( \Trans\ModelPrices::OPTION );
-	} else {
-		update_option( \Trans\ModelPrices::OPTION, $prices_backup, false );
-	}
-	if ( null === $budget_backup || '' === $budget_backup ) {
-		delete_option( 'trans_default_budget_micros' );
-	} else {
-		update_option( 'trans_default_budget_micros', $budget_backup, false );
-	}
-};
+$GLOBALS['trans_m4_cleanup'] = static function (): void {};
 
 register_shutdown_function(
 	static function (): void {
@@ -73,7 +64,7 @@ $user_id = get_current_user_id();
 
 \Trans\Schema::migrate();
 trans_m4_assert( (int) get_option( \Trans\Schema::OPTION ) >= 7, 'schema_v7' );
-trans_m4_assert( $schema_before <= 7, 'schema_upgrade_compatible' );
+trans_m4_assert( $schema_before <= (int) \Trans\Schema::VERSION, 'schema_upgrade_compatible' );
 
 $map = new class() implements \Trans\LanguageMap {
 	/** @var array<string, array<int, bool>> */
@@ -213,11 +204,11 @@ try {
 	$gate_dry = \Trans\Batch::start_gate( \Trans\Batch::get( (int) $dry['id'] ) );
 	trans_m4_assert( ! $gate_dry['ok'] && 'dry_run_only' === $gate_dry['code'], 'gate_blocks_dry_run' );
 
-	// Live: budget, price missing vs zero, mismatch, lock.
+	// Live: không khóa theo ngân sách/giá — Fake bật → live_mode_drift; thiếu Fake → live_start_lock.
 	\Trans\Batch::update(
 		$batch_id,
 		array(
-			'config_json'       => wp_json_encode(
+			'config_json'         => wp_json_encode(
 				array(
 					'fake_provider'        => false,
 					'model'                => 'x',
@@ -225,15 +216,16 @@ try {
 					'provider_fingerprint' => 'deadbeef',
 				)
 			),
-			'budget_cap_micros' => null,
+			'budget_cap_micros'   => null,
 			'price_snapshot_json' => null,
 		)
 	);
-	// Tạm tắt fake để drift không chặn trước budget — start_gate đọc config fake_provider.
 	$gate2 = \Trans\Batch::start_gate( \Trans\Batch::get( $batch_id ) );
 	trans_m4_assert( ! $gate2['ok'], 'live_gate_not_ok' );
-	// FakeProvider vẫn enabled trong test → live_mode_drift trước budget.
-	trans_m4_assert( in_array( $gate2['code'], array( 'live_mode_drift', 'budget_required', 'provider_mode_drift' ), true ), 'live_blocked_code=' . $gate2['code'] );
+	trans_m4_assert(
+		in_array( $gate2['code'], array( 'live_mode_drift', 'live_start_lock', 'provider_mode_drift', 'provider_off', 'provider_blocked' ), true ),
+		'live_blocked_code=' . $gate2['code']
+	);
 
 	// Giả lập config fake đúng với runtime để kiểm price/budget trên snapshot.
 	\Trans\Batch::update(
@@ -251,11 +243,6 @@ try {
 	$gate_fake = \Trans\Batch::start_gate( \Trans\Batch::get( $batch_id ) );
 	trans_m4_assert( $gate_fake['ok'], 'fake_gate_restored' );
 
-	// Price zero vs missing trên helper.
-	trans_m4_assert( \Trans\ModelPrices::is_explicit_zero( array( 'input_per_mtok' => 0, 'output_per_mtok' => 0 ) ), 'price_zero_explicit' );
-	trans_m4_assert( ! \Trans\ModelPrices::is_explicit_zero( null ), 'price_missing_not_zero' );
-
-	\Trans\ModelPrices::save( array() );
 	$batch2 = \Trans\Batch::create(
 		$user_id,
 		array(
@@ -477,15 +464,15 @@ try {
 	$gate_drift = \Trans\Batch::start_gate( \Trans\Batch::get( (int) $batch_drift['id'] ) );
 	trans_m4_assert( ! $gate_drift['ok'], 'provider_drift_blocks_start' );
 
-	// --- M4.3: reservation / HTTP mock (không gọi API thật) ---
+	// --- M4.3: HTTP mock không phụ thuộc giá/cap ---
 	$settings_bak = get_option( \Trans\Settings::OPTION, null );
 	$key_bak      = get_option( \Trans\Credentials::OPTION, null );
 	update_option(
 		\Trans\Settings::OPTION,
 		array(
-			'base_url'        => 'https://api.example.test/v1',
-			'model'           => 'budget-model',
-			'confirmed_host'  => 'api.example.test',
+			'base_url'       => 'https://api.example.test/v1',
+			'model'          => 'budget-model',
+			'confirmed_host' => 'api.example.test',
 		),
 		false
 	);
@@ -505,28 +492,14 @@ try {
 	add_filter( 'trans_http_retry_sleep', static function () {
 		return 0;
 	} );
-	add_filter( 'trans_budget_max_output_tokens', static function () {
-		return 50;
-	} );
 	add_filter( 'trans_ignore_provider_mode_drift', '__return_true' );
-
-	\Trans\ModelPrices::save(
-		array(
-			array(
-				'provider'        => 'api.example.test',
-				'model'           => 'budget-model',
-				'input_per_mtok'  => 1.0,
-				'output_per_mtok' => 1.0,
-			),
-		)
-	);
 
 	$budget_src = (int) wp_insert_post(
 		array(
 			'post_type'    => 'post',
 			'post_status'  => 'publish',
-			'post_title'   => 'M43 budget',
-			'post_content' => '<p>Ngân sách.</p>',
+			'post_title'   => 'M43 nobudget',
+			'post_content' => '<p>Không ngân sách.</p>',
 		),
 		true
 	);
@@ -536,14 +509,12 @@ try {
 	$batch_b = \Trans\Batch::create(
 		$user_id,
 		array(
-			'mode'              => \Trans\Batch::MODE_MISSING,
-			'selection_mode'    => 'ids',
-			'include_ids'       => array( $budget_src ),
-			'post_types'        => array( 'post' ),
-			'budget_cap_micros' => 200,
+			'mode'           => \Trans\Batch::MODE_MISSING,
+			'selection_mode' => 'ids',
+			'include_ids'    => array( $budget_src ),
+			'post_types'     => array( 'post' ),
 		)
 	);
-	// Ép live config + giá + running để test reserve (Start live vẫn khóa ngoài test).
 	\Trans\Batch::update(
 		(int) $batch_b['id'],
 		array(
@@ -556,32 +527,11 @@ try {
 					'provider_fingerprint' => '',
 				)
 			),
-			'price_snapshot_json' => wp_json_encode(
-				array(
-					'provider'        => 'api.example.test',
-					'model'           => 'budget-model',
-					'input_per_mtok'  => 1.0,
-					'output_per_mtok' => 1.0,
-				)
-			),
-			'budget_cap_micros'   => 200,
+			'price_snapshot_json' => null,
+			'budget_cap_micros'   => null,
 		)
 	);
 	$bid = (int) $batch_b['id'];
-
-	$hold = \Trans\BatchBudget::estimate_hold(
-		array(
-			'model'    => 'budget-model',
-			'messages' => array( array( 'role' => 'user', 'content' => str_repeat( 'x', 400 ) ) ),
-		),
-		array( 'input_per_mtok' => 1.0, 'output_per_mtok' => 1.0 )
-	);
-	trans_m4_assert( $hold['ok'] && $hold['reserved_micros'] > 0, 'hold_estimate_ok' );
-
-	$r1 = \Trans\BatchBudget::reserve_atomic( $bid, 120, wp_generate_uuid4(), 0 );
-	$r2 = \Trans\BatchBudget::reserve_atomic( $bid, 120, wp_generate_uuid4(), 0 );
-	trans_m4_assert( $r1['ok'], 'race_first_reserve_ok' );
-	trans_m4_assert( ! $r2['ok'] && 'budget_exhausted' === $r2['code'], 'race_second_reserve_denied' );
 
 	$GLOBALS['trans_m43_http_calls'] = 0;
 	$GLOBALS['trans_m43_responder']  = null;
@@ -614,102 +564,28 @@ try {
 
 	\Trans\BatchDispatch::push_context( $bid, $user_id );
 
-	// Attempt bị từ chối không gọi wp_remote_post.
-	$calls_before = (int) $GLOBALS['trans_m43_http_calls'];
-	$gate_deny    = \Trans\BatchBudget::before_http(
+	// Không có giá/cap vẫn cho phép HTTP (chỉ tôn pause/cancel).
+	$gate_ok = \Trans\BatchBudget::before_http(
 		array(
 			'model'    => 'budget-model',
-			'messages' => array( array( 'role' => 'user', 'content' => str_repeat( 'y', 800 ) ) ),
+			'messages' => array( array( 'role' => 'user', 'content' => 'hi' ) ),
 		)
 	);
-	trans_m4_assert( ! $gate_deny['ok'], 'http_gate_denied_when_exhausted' );
-	trans_m4_assert( (int) $GLOBALS['trans_m43_http_calls'] === $calls_before, 'denied_attempt_no_http' );
+	trans_m4_assert( ! empty( $gate_ok['ok'] ) && '' === (string) ( $gate_ok['attempt_id'] ?? '' ), 'http_gate_ok_without_budget' );
 
-	// Reset spent/reserved cho attempt thành công.
-	\Trans\Batch::update(
-		$bid,
-		array(
-			'budget_reserved_micros'  => 0,
-			'budget_spent_micros'     => 0,
-			'budget_unknown_requests' => 0,
-			'budget_cap_micros'       => 5_000_000,
-			'status'                  => \Trans\Batch::STATUS_RUNNING,
-			'pause_requested'         => 0,
-			'error_code'              => '',
-			'error_message'           => '',
-		)
-	);
-
-	$probe = \Trans\ChatClient::probe();
-	trans_m4_assert( $probe['ok'], 'chatclient_probe_with_budget' );
+	$calls_before = (int) $GLOBALS['trans_m43_http_calls'];
+	$probe        = \Trans\ChatClient::probe();
+	trans_m4_assert( $probe['ok'], 'chatclient_probe_without_budget' );
 	trans_m4_assert( (int) $GLOBALS['trans_m43_http_calls'] > $calls_before, 'probe_did_http' );
-	$snap_ok = \Trans\BatchBudget::snapshot( $bid );
-	trans_m4_assert( $snap_ok['spent'] > 0 && 0 === $snap_ok['reserved'], 'settle_spent_released_hold' );
 
-	// Thiếu usage → unknown.
-	\Trans\Batch::update( $bid, array( 'budget_reserved_micros' => 0, 'budget_unknown_requests' => 0 ) );
-	$GLOBALS['trans_m43_responder'] = static function () {
-		return array(
-			'headers'  => array(),
-			'body'     => wp_json_encode(
-				array(
-					'choices' => array( array( 'message' => array( 'content' => 'hi' ) ) ),
-				)
-			),
-			'response' => array( 'code' => 200, 'message' => 'OK' ),
-		);
-	};
-	$unk = \Trans\ChatClient::probe();
-	trans_m4_assert( $unk['ok'], 'missing_usage_still_ok_response' );
-	$snap_unk = \Trans\BatchBudget::snapshot( $bid );
-	trans_m4_assert( $snap_unk['unknown_requests'] >= 1 && $snap_unk['reserved'] > 0, 'missing_usage_held_unknown' );
-
-	// Usage = 0 rõ ràng.
-	\Trans\Batch::update(
-		$bid,
-		array(
-			'budget_reserved_micros'  => 0,
-			'budget_unknown_requests' => 0,
-			'budget_spent_micros'     => 0,
-		)
-	);
-	$GLOBALS['trans_m43_responder'] = static function () {
-		return array(
-			'headers'  => array(),
-			'body'     => wp_json_encode(
-				array(
-					'choices' => array( array( 'message' => array( 'content' => 'hi' ) ) ),
-					'usage'   => array( 'prompt_tokens' => 0, 'completion_tokens' => 0 ),
-				)
-			),
-			'response' => array( 'code' => 200, 'message' => 'OK' ),
-		);
-	};
-	$zero = \Trans\ChatClient::probe();
-	trans_m4_assert( $zero['ok'], 'usage_zero_ok' );
-	$snap_zero = \Trans\BatchBudget::snapshot( $bid );
-	trans_m4_assert( 0 === $snap_zero['spent'] && 0 === $snap_zero['reserved'], 'usage_zero_settled_not_unknown' );
-
-	// Timeout → unknown.
-	\Trans\Batch::update( $bid, array( 'budget_reserved_micros' => 0, 'budget_unknown_requests' => 0 ) );
-	$GLOBALS['trans_m43_responder'] = static function () {
+	$to_responder = static function () {
 		return new WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
 	};
+	$GLOBALS['trans_m43_responder'] = $to_responder;
 	$to = \Trans\ChatClient::probe();
 	trans_m4_assert( ! $to['ok'] && 'timeout' === $to['code'], 'timeout_code' );
-	$snap_to = \Trans\BatchBudget::snapshot( $bid );
-	trans_m4_assert( $snap_to['unknown_requests'] >= 1, 'timeout_unknown_tracked' );
 
-	// 429 rồi retry thành công — mỗi attempt reserve riêng.
-	\Trans\Batch::update(
-		$bid,
-		array(
-			'budget_reserved_micros'  => 0,
-			'budget_spent_micros'     => 0,
-			'budget_unknown_requests' => 0,
-			'budget_cap_micros'       => 5_000_000,
-		)
-	);
+	// 429 rồi retry thành công — giữ retry kỹ thuật provider.
 	$GLOBALS['trans_m43_429']       = 0;
 	$GLOBALS['trans_m43_responder'] = static function () {
 		++$GLOBALS['trans_m43_429'];
@@ -735,15 +611,14 @@ try {
 	$retry = \Trans\ChatClient::probe();
 	trans_m4_assert( $retry['ok'] && $retry['prompt_tokens'] === 3, 'retry_after_429' );
 
-	// live_budget_lock vẫn giữ.
+	// live_start_lock (không phải ngân sách).
 	$live_lock = \Trans\Batch::create(
 		$user_id,
 		array(
-			'mode'              => \Trans\Batch::MODE_MISSING,
-			'selection_mode'    => 'ids',
-			'include_ids'       => array( $budget_src ),
-			'post_types'        => array( 'post' ),
-			'budget_cap_micros' => 1_000_000,
+			'mode'           => \Trans\Batch::MODE_MISSING,
+			'selection_mode' => 'ids',
+			'include_ids'    => array( $budget_src ),
+			'post_types'     => array( 'post' ),
 		)
 	);
 	\Trans\Batch::materialize_all( (int) $live_lock['id'] );
@@ -758,35 +633,21 @@ try {
 					'base_host'     => 'api.example.test',
 				)
 			),
-			'price_snapshot_json' => wp_json_encode(
-				array(
-					'provider'        => 'api.example.test',
-					'model'           => 'budget-model',
-					'input_per_mtok'  => 1.0,
-					'output_per_mtok' => 1.0,
-				)
-			),
-			'budget_cap_micros'   => 1_000_000,
+			'price_snapshot_json' => null,
+			'budget_cap_micros'   => null,
 		)
 	);
-	// Tạm thời coi FakeProvider tắt bằng filter? start_gate đọc FakeProvider::enabled() — với constant true sẽ live_mode_drift.
-	// Chứng minh code live_budget_lock vẫn tồn tại trên Batch::start_gate path khi fake=false trong config và helper.
-	trans_m4_assert(
-		str_contains(
-			(string) ( new ReflectionClass( \Trans\Batch::class ) )->getMethod( 'start_gate' )->getDeclaringClass()->getName(),
-			'Batch'
-		),
-		'start_gate_present'
-	);
-	// Gọi trực tiếp nhánh message: batch sẵn sàng với fake config false — gate không ok.
 	$gl = \Trans\Batch::start_gate( \Trans\Batch::get( (int) $live_lock['id'] ) );
 	trans_m4_assert( ! $gl['ok'], 'live_start_still_blocked' );
+	trans_m4_assert(
+		in_array( (string) $gl['code'], array( 'live_mode_drift', 'live_start_lock', 'provider_mode_drift' ), true ),
+		'live_lock_not_budget=' . (string) $gl['code']
+	);
 
 	\Trans\BatchDispatch::pop_context();
 	remove_all_filters( 'pre_http_request' );
 	remove_all_filters( 'trans_host_addresses' );
 	remove_all_filters( 'trans_http_retry_sleep' );
-	remove_all_filters( 'trans_budget_max_output_tokens' );
 	remove_all_filters( 'trans_ignore_provider_mode_drift' );
 	if ( null === $settings_bak ) {
 		delete_option( \Trans\Settings::OPTION );
@@ -831,9 +692,13 @@ try {
 		'cancel_stops_batch'
 	);
 
-	// Baseline: so sánh title/status/content/name trước-sau.
+	// Baseline: chỉ assert post còn tồn tại lúc bắt đầu (936/937 có thể thiếu trên staging).
 	foreach ( $baseline_meta as $keep => $before ) {
-		trans_m4_assert( null !== $before && (bool) get_post( $keep ), 'keep_exists_' . $keep );
+		if ( null === $before ) {
+			echo "skip keep_" . $keep . " (missing at baseline)\n";
+			continue;
+		}
+		trans_m4_assert( (bool) get_post( $keep ), 'keep_exists_' . $keep );
 		$after = get_post( $keep );
 		trans_m4_assert(
 			$after instanceof WP_Post

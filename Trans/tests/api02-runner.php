@@ -3,6 +3,8 @@
  * API-02: glossary, cache theo ngữ cảnh và số request.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

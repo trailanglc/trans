@@ -1,4 +1,9 @@
 /**
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
+ */
+
+/**
  * Trans Menu & Footer — admin layout (desktop + mobile cards).
  */
 
@@ -343,4 +348,55 @@
 		min-width: 0;
 		margin-bottom: 0.15rem;
 	}
+}
+
+.trans-chrome-wrap { max-width: 1500px; }
+
+.trans-chrome-summary {
+	border: 1px solid #dcdcde;
+	border-radius: 8px;
+}
+.trans-chrome-panel {
+	background: #fff;
+	border: 1px solid #dcdcde;
+	border-radius: 8px;
+	padding: clamp(0.85rem, 1.8vw, 1.4rem);
+}
+.trans-chrome-panel > .trans-chrome-card-grid .trans-chrome-card,
+.trans-chrome-panel .trans-chrome-label-card { background: #f9fafb; }
+
+.trans-chrome-menu-form,
+.trans-chrome-menu-review,
+.trans-chrome-menu-tools {
+	margin: 1rem 0;
+	border: 1px solid #dcdcde;
+	border-radius: 8px;
+	padding: clamp(0.75rem, 1.6vw, 1.2rem);
+}
+.trans-chrome-menu-form,
+.trans-chrome-menu-tools { background: #f9fafb; }
+
+.trans-chrome-menu-grid {
+	display: grid;
+	grid-template-columns: minmax(190px, 0.75fr) minmax(0, 1.7fr);
+	gap: 1rem 1.5rem;
+	align-items: start;
+}
+.trans-chrome-menu-grid > * { min-width: 0; }
+.trans-chrome-menu-grid h3,
+.trans-chrome-menu-review > h3 { margin: 0 0 0.55rem; }
+.trans-chrome-menu-source > label { display: block; margin: 0 0 0.45rem; }
+.trans-chrome-menu-source > select { width: 100%; min-height: 36px; }
+.trans-chrome-menu-positions .trans-chrome-loc-list { margin: 0; }
+.trans-chrome-menu-positions .trans-chrome-loc-list li { padding: 0.45rem 0; }
+.trans-chrome-menu-review .trans-chrome-table-wrap th,
+.trans-chrome-menu-review .trans-chrome-table-wrap td { padding: 0.65rem 0.75rem; }
+.trans-chrome-badge { white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+	.trans-chrome-menu-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 782px) {
+	.trans-chrome-menu-positions .trans-chrome-loc-list li { flex-direction: column; }
+	.trans-chrome-menu-positions .trans-chrome-loc-status { min-width: 0; }
 }

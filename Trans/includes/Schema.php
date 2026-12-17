@@ -3,6 +3,8 @@
  * Migration cho bảng điều phối.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -18,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class Schema {
 
-	public const VERSION = 7;
+	public const VERSION = 9;
 
 	public const OPTION = 'trans_schema_version';
 
@@ -64,24 +66,57 @@ final class Schema {
 		return $wpdb->prefix . 'trans_http_attempts';
 	}
 
+	public static function queue_groups_table(): string {
+		global $wpdb;
+
+		return $wpdb->prefix . 'trans_queue_groups';
+	}
+
 	public static function migrate(): void {
 		$installed = (int) get_option( self::OPTION, 0 );
+		global $wpdb;
+
+		$jobs = self::jobs_table();
 		if ( $installed >= self::VERSION ) {
+			// Idempotent: bảo đảm cột v8/v9 có mặt kể cả khi lần migrate trước chỉ kịp bump version.
+			self::ensure_column( $jobs, 'requested_by', 'bigint(20) unsigned NULL', 'error_message' );
+			self::ensure_column( $jobs, 'group_id', 'bigint(20) unsigned NULL', 'requested_by' );
+			self::ensure_column( $jobs, 'request_kind', 'varchar(24) NULL', 'group_id' );
+			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+			$groups  = self::queue_groups_table();
+			$charset = $wpdb->get_charset_collate();
+			dbDelta(
+				"CREATE TABLE {$groups} (
+				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				created_by bigint(20) unsigned NOT NULL,
+				mode varchar(24) NOT NULL,
+				status varchar(24) NOT NULL,
+				waiting int(11) NOT NULL DEFAULT 0,
+				running int(11) NOT NULL DEFAULT 0,
+				done_ok int(11) NOT NULL DEFAULT 0,
+				done_failed int(11) NOT NULL DEFAULT 0,
+				skipped int(11) NOT NULL DEFAULT 0,
+				created_at datetime NOT NULL,
+				updated_at datetime NOT NULL,
+				PRIMARY KEY  (id),
+				KEY status_updated (status,updated_at),
+				KEY created_by_created (created_by,created_at)
+			) {$charset};"
+			);
+
 			return;
 		}
-
-		global $wpdb;
 
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
 		$charset    = $wpdb->get_charset_collate();
 		$targets    = self::targets_table();
-		$jobs       = self::jobs_table();
 		$cache      = self::cache_table();
 		$proposals  = self::proposals_table();
 		$batches     = self::batches_table();
 		$batch_items = self::batch_items_table();
 		$attempts    = self::http_attempts_table();
+		$groups      = self::queue_groups_table();
 
 		$sql = "CREATE TABLE {$targets} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -114,12 +149,33 @@ final class Schema {
 			report_http_requests smallint(5) unsigned NULL,
 			result_code varchar(40) NULL,
 			error_message varchar(255) NULL,
+			requested_by bigint(20) unsigned NULL,
+			group_id bigint(20) unsigned NULL,
+			request_kind varchar(24) NULL,
 			created_at datetime NOT NULL,
 			updated_at datetime NOT NULL,
 			PRIMARY KEY  (id),
 			KEY status_available (status,available_at),
 			KEY batch_id (batch_id),
+			KEY group_id (group_id),
+			KEY requested_by (requested_by),
 			UNIQUE KEY job_snapshot (target_row_id,source_hash,policy_version)
+		) {$charset};
+		CREATE TABLE {$groups} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			created_by bigint(20) unsigned NOT NULL,
+			mode varchar(24) NOT NULL,
+			status varchar(24) NOT NULL,
+			waiting int(11) NOT NULL DEFAULT 0,
+			running int(11) NOT NULL DEFAULT 0,
+			done_ok int(11) NOT NULL DEFAULT 0,
+			done_failed int(11) NOT NULL DEFAULT 0,
+			skipped int(11) NOT NULL DEFAULT 0,
+			created_at datetime NOT NULL,
+			updated_at datetime NOT NULL,
+			PRIMARY KEY  (id),
+			KEY status_updated (status,updated_at),
+			KEY created_by_created (created_by,created_at)
 		) {$charset};
 		CREATE TABLE {$cache} (
 			cache_key char(64) NOT NULL,
@@ -255,6 +311,35 @@ final class Schema {
 			$wpdb->query( "ALTER TABLE {$batches} ADD COLUMN estimate_cursor bigint(20) unsigned NOT NULL DEFAULT 0 AFTER snapshot_cursor" );
 		}
 
+		// v7 → v8: người yêu cầu + nhóm hàng chờ trên jobs.
+		self::ensure_column( $jobs, 'requested_by', 'bigint(20) unsigned NULL', 'error_message' );
+		self::ensure_column( $jobs, 'group_id', 'bigint(20) unsigned NULL', 'requested_by' );
+		// v8 → v9: loại yêu cầu lúc enqueue (translate|propose), không suy từ target_id sau khi xong.
+		self::ensure_column( $jobs, 'request_kind', 'varchar(24) NULL', 'group_id' );
+
 		update_option( self::OPTION, self::VERSION, false );
+	}
+
+	private static function ensure_column( string $table, string $column, string $definition, string $after ): void {
+		global $wpdb;
+
+		$safe_col = preg_replace( '/[^a-z0-9_]/i', '', $column );
+		if ( ! is_string( $safe_col ) || '' === $safe_col ) {
+			return;
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$col = $wpdb->get_results( "SHOW COLUMNS FROM {$table} LIKE '{$safe_col}'" );
+		if ( is_array( $col ) && array() !== $col ) {
+			return;
+		}
+		$after_sql = '';
+		if ( '' !== $after ) {
+			$safe_after = preg_replace( '/[^a-z0-9_]/i', '', $after );
+			if ( is_string( $safe_after ) && '' !== $safe_after ) {
+				$after_sql = " AFTER {$safe_after}";
+			}
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( "ALTER TABLE {$table} ADD COLUMN {$safe_col} {$definition}{$after_sql}" );
 	}
 }

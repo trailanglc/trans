@@ -3,6 +3,8 @@
  * Batch dịch hàng loạt (M4).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -103,12 +105,11 @@ final class Batch {
 			'include_ids'        => $include,
 		);
 
-		$cutoff          = BatchQuery::resolve_cutoff( $filter, $selection );
-		$price           = ModelPrices::for_current();
-		$settings_budget = self::default_budget_micros();
-		$budget          = array_key_exists( 'budget_cap_micros', $args ) ? $args['budget_cap_micros'] : $settings_budget;
-		if ( null !== $budget ) {
-			$budget = max( 0, (int) $budget );
+		$cutoff = BatchQuery::resolve_cutoff( $filter, $selection );
+		// Ngân sách/giá không còn bắt buộc — cột cũ để null khi Settings chưa nhập giá/cap.
+		$budget = null;
+		if ( array_key_exists( 'budget_cap_micros', $args ) && null !== $args['budget_cap_micros'] ) {
+			$budget = max( 0, (int) $args['budget_cap_micros'] );
 			if ( 0 === $budget ) {
 				$budget = null;
 			}
@@ -141,7 +142,7 @@ final class Batch {
 				'snapshot_cursor'         => 0,
 				'estimate_cursor'         => 0,
 				'config_json'             => wp_json_encode( $config ),
-				'price_snapshot_json'     => null !== $price ? wp_json_encode( $price ) : null,
+				'price_snapshot_json'     => null,
 				'budget_cap_micros'       => $budget,
 				'budget_reserved_micros'  => 0,
 				'budget_spent_micros'     => 0,
@@ -523,47 +524,20 @@ final class Batch {
 			);
 		}
 
-		$cap = $batch['budget_cap_micros'] ?? null;
-		if ( null === $cap || (int) $cap <= 0 ) {
+		$block = Credentials::sending_block();
+		if ( null !== $block ) {
 			return array(
 				'ok'      => false,
-				'code'    => 'budget_required',
-				'message' => __( 'Live API cần budget cap dương trước khi Start.', 'trans' ),
+				'code'    => (string) $block['code'],
+				'message' => (string) $block['message'],
 			);
 		}
 
-		$price = is_array( $batch['price_snapshot'] ?? null ) ? $batch['price_snapshot'] : null;
-		if ( null === $price ) {
-			return array(
-				'ok'      => false,
-				'code'    => 'price_missing',
-				'message' => __( 'Thiếu snapshot giá model cho batch.', 'trans' ),
-			);
-		}
-		$cfg_model = (string) ( $config['model'] ?? '' );
-		$cfg_host  = (string) ( $config['base_host'] ?? '' );
-		if ( (string) ( $price['model'] ?? '' ) !== $cfg_model || 0 !== strcasecmp( (string) ( $price['provider'] ?? '' ), $cfg_host ) ) {
-			return array(
-				'ok'      => false,
-				'code'    => 'price_mismatch',
-				'message' => __( 'Giá snapshot không khớp provider/model đã lưu trong batch.', 'trans' ),
-			);
-		}
-		$in  = (float) ( $price['input_per_mtok'] ?? 0 );
-		$out = (float) ( $price['output_per_mtok'] ?? 0 );
-		if ( $in <= 0 && $out <= 0 ) {
-			return array(
-				'ok'      => false,
-				'code'    => 'price_zero',
-				'message' => __( 'Giá đã cấu hình là 0 — không hợp lệ cho Start live (khác với thiếu giá).', 'trans' ),
-			);
-		}
-
-		// M4.3 đã có reservation/đối soát HTTP; Start live vẫn khóa đến pilot Agnes.
+		// Không khóa theo ngân sách/giá. Bulk live vẫn chờ nghiệm thu provider (pilot).
 		return array(
 			'ok'      => false,
-			'code'    => 'live_budget_lock',
-			'message' => __( 'Start live vẫn khóa (live_budget_lock). Reservation HTTP đã sẵn; chờ nghiệm thu pilot.', 'trans' ),
+			'code'    => 'live_start_lock',
+			'message' => __( 'Start live vẫn khóa — chờ nghiệm thu cấu hình provider trên pilot.', 'trans' ),
 		);
 	}
 
@@ -596,16 +570,6 @@ final class Batch {
 		}
 
 		return '';
-	}
-
-	public static function default_budget_micros(): ?int {
-		$raw = get_option( 'trans_default_budget_micros', '' );
-		if ( '' === $raw || null === $raw ) {
-			return null;
-		}
-		$n = (int) $raw;
-
-		return $n > 0 ? $n : null;
 	}
 
 	/**

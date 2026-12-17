@@ -3,6 +3,8 @@
  * Phân loại và lưu cảnh báo dịch lẻ (glossary vs cấu trúc / UX Block).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

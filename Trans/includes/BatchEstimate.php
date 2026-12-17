@@ -1,8 +1,10 @@
 <?php
 /**
- * Dry-run classify + ước lượng segment/token/chi phí (không gọi API dịch).
+ * Dry-run classify mục xếp hàng / bỏ qua (không gọi API dịch; không tính chi phí).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -137,11 +139,7 @@ final class BatchEstimate {
 		$tin       = (int) $batch['tokens_in_est'] + $chunk_in;
 		$tout      = (int) $batch['tokens_out_est'] + $chunk_out;
 
-		$price = is_array( $batch['price_snapshot'] ) ? $batch['price_snapshot'] : ModelPrices::for_current();
-		$cost  = null;
-		if ( is_array( $price ) && ModelPrices::is_positive( $price ) ) {
-			$cost = ModelPrices::cost_micros( $price, $tin, $tout );
-		}
+		// Không tính chi phí/giá — dry-run chỉ phục vụ đếm mục xếp hàng / bỏ qua.
 		$sampled = $planned_t + $planned_p + $planned_s;
 		$conf    = $sampled <= 20 ? 'high' : 'medium';
 		if ( $seg > 5000 ) {
@@ -156,9 +154,8 @@ final class BatchEstimate {
 			'cache_hits_est'      => $hits,
 			'tokens_in_est'       => $tin,
 			'tokens_out_est'      => $tout,
-			'cost_est_micros'     => $cost,
+			'cost_est_micros'     => null,
 			'estimate_confidence' => $conf,
-			'price_snapshot_json' => is_array( $price ) ? wp_json_encode( $price ) : null,
 		);
 		if ( $done ) {
 			$fields['status'] = Batch::STATUS_READY;
@@ -172,7 +169,7 @@ final class BatchEstimate {
 		$stats['cache_hits_est']      = $hits;
 		$stats['tokens_in_est']       = $tin;
 		$stats['tokens_out_est']      = $tout;
-		$stats['cost_est_micros']     = $cost;
+		$stats['cost_est_micros']     = null;
 		$stats['estimate_confidence'] = $conf;
 		$stats['done']                = $done;
 

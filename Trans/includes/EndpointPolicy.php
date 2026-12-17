@@ -3,6 +3,8 @@
  * Chính sách đích HTTP lúc gửi request.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

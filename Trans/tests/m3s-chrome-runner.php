@@ -3,11 +3,16 @@
  * Regression M3.S menu + footer Flatsome (FakeProvider).
  *
  * Fixture riêng — không đụng menu main #8 / footer production trừ khi assert đọc inspect.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit( 1 );
 }
+
+require_once __DIR__ . '/_bootstrap-fake.php';
 
 if ( ! defined( 'TRANS_USE_FAKE_PROVIDER' ) ) {
 	define( 'TRANS_USE_FAKE_PROVIDER', true );
@@ -414,7 +419,8 @@ if ( function_exists( 'PLL' ) ) {
 	$draft_html = do_shortcode( '[block id="' . $vi_slug . '"]' );
 	$assert( ! str_contains( $draft_html, \Trans\FakeProvider::MARKER ), 'footer_draft_shortcode_keeps_vi' );
 
-	wp_update_post( array( 'ID' => $footer_en, 'post_status' => 'publish' ) );
+	$pub_api = \Trans\FooterSync::publish_english( get_current_user_id() );
+	$assert( ! empty( $pub_api['ok'] ) && 'published' === (string) ( $pub_api['code'] ?? '' ), 'footer_publish_api' );
 	$en_slug = (string) get_post_field( 'post_name', $footer_en );
 	$pub_ref = \Trans\FooterSync::filter_footer_block( $vi_slug );
 	$assert( $pub_ref === $en_slug || (string) $pub_ref === (string) $footer_en, 'footer_publish_uses_en' );
@@ -423,11 +429,14 @@ if ( function_exists( 'PLL' ) ) {
 
 	$pll->curlang = $prev;
 } else {
-	wp_update_post( array( 'ID' => $footer_en, 'post_status' => 'publish' ) );
+	$pub_api = \Trans\FooterSync::publish_english( get_current_user_id() );
+	$assert( ! empty( $pub_api['ok'] ), 'footer_publish_api_no_pll' );
 }
 
 $published = get_post( $footer_en );
 $assert( $published instanceof WP_Post && 'publish' === $published->post_status, 'footer_published' );
+$again = \Trans\FooterSync::publish_english( get_current_user_id() );
+$assert( ! empty( $again['ok'] ) && 'already_published' === (string) ( $again['code'] ?? '' ), 'footer_publish_idempotent' );
 
 // Footer rewrite: link Home VI trong nội dung → EN; link thiếu EN bị bỏ thẻ a.
 $page_only_url = (string) get_permalink( $page_only_vi );
@@ -586,6 +595,7 @@ $cap = \Trans\ClassicHtml::translate(
 );
 $assert( str_contains( $cap, 'id="attachment_99"' ) && str_contains( $cap, 'align="aligncenter"' ) && str_contains( $cap, 'width="800"' ), 'caption_keeps_attrs' );
 $assert( str_contains( $cap, 'src="https://example.com/c.jpg"' ) && str_contains( $cap, 'wp-image-99' ), 'caption_keeps_img' );
+$assert( str_contains( $cap, 'alt="EN: a"' ), 'caption_translates_img_alt' );
 $assert( str_contains( $cap, 'EN: Chú ảnh' ) && str_starts_with( $cap, '[caption ' ) && str_ends_with( $cap, '[/caption]' ), 'caption_translates_body' );
 $cap_apos = \Trans\ClassicHtml::translate(
 	"[caption id=\"attachment_99\" caption='Chưa']<img src=\"https://example.com/c.jpg\" width=\"100\" />[/caption]",

@@ -3,6 +3,8 @@
  * Điều kiện thực thi thống nhất cho job Bulk / lẻ.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -76,7 +78,7 @@ final class BatchExecution {
 			return array(
 				'ok'      => false,
 				'code'    => 'batch_paused',
-				'message' => __( 'Batch đang tạm dừng (hết ngân sách hoặc pause).', 'trans' ),
+				'message' => __( 'Batch đang tạm dừng.', 'trans' ),
 				'batch'   => $batch,
 			);
 		}

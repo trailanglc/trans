@@ -5,6 +5,8 @@
  * Chỉ đổi khi Polylang = EN. Không gọi API trên request khách.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -82,8 +84,8 @@ final class ThemeChromeLabels {
 	 */
 	public static function draft_defaults(): array {
 		return array(
-			'header_button_1' => 'Sign Up + 58K',
-			'header_button_2' => 'Log In',
+			'header_button_1' => '',
+			'header_button_2' => '',
 			'toc_heading'     => self::TOC_DEFAULT_EN,
 		);
 	}
@@ -116,8 +118,8 @@ final class ThemeChromeLabels {
 	 */
 	public static function suggest(): array {
 		$current = self::get();
-		$vi_button_1 = self::raw_theme_mod( 'header_button_1', 'Button 1' );
-		$vi_button_2 = self::raw_theme_mod( 'header_button_2', 'Button 2' );
+		$vi_button_1 = self::raw_theme_mod( 'header_button_1', '' );
+		$vi_button_2 = self::raw_theme_mod( 'header_button_2', '' );
 		$vi_toc      = self::raw_toc_heading();
 
 		$sources = array_values(

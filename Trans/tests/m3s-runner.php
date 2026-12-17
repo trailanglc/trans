@@ -1,11 +1,16 @@
 <?php
 /**
  * Regression M3.S (Fake): cảnh báo UX Block, drain đúng job, proposal lỗi vẫn báo trạng thái.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit( 1 );
 }
+
+require_once __DIR__ . '/_bootstrap-fake.php';
 
 if ( ! defined( 'TRANS_USE_FAKE_PROVIDER' ) ) {
 	define( 'TRANS_USE_FAKE_PROVIDER', true );
@@ -167,7 +172,7 @@ $enq_focus = \Trans\Enqueue::attempt( $focus, $user_id );
 $assert( 'queued' === $enq_focus['code'] && $enq_focus['job_id'] > 0, 'focus_queued' );
 $focus_job_id = (int) $enq_focus['job_id'];
 
-// Mô phỏng drain Admin: chỉ run_job focus.
+// Worker nền / CLI: chỉ run_job đúng job (không quét hàng đợi chung).
 \Trans\Worker::run_job( $focus_job_id );
 $other_job = \Trans\Jobs::job( $other_job_id );
 $focus_job = \Trans\Jobs::job( $focus_job_id );

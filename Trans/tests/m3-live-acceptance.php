@@ -2,6 +2,9 @@
 /**
  * Nghiệm thu M3 trên staging với provider thật (Polylang thật).
  * Không đụng baseline 97/334/578/579/936/937.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

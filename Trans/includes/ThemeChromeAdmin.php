@@ -3,6 +3,8 @@
  * Admin: Tạo menu / footer tiếng Anh (Flatsome) — bố cục tab.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -151,6 +153,18 @@ final class ThemeChromeAdmin {
 		);
 	}
 
+	public static function handle_publish_footer(): void {
+		self::authorize( 'trans_chrome_publish_footer' );
+		$result = FooterSync::publish_english( get_current_user_id() );
+		set_transient( self::result_key( 'footer' ), $result, 10 * MINUTE_IN_SECONDS );
+		self::redirect(
+			self::TAB_FOOTER,
+			array(
+				'trans_chrome' => $result['ok'] ? 'footer_publish_ok' : 'footer_publish_fail',
+			)
+		);
+	}
+
 	public static function handle_refresh_links(): void {
 		self::authorize( 'trans_chrome_refresh_links' );
 		$source = isset( $_POST['source_menu'] ) ? absint( wp_unslash( $_POST['source_menu'] ) ) : 0;
@@ -257,10 +271,7 @@ final class ThemeChromeAdmin {
 		$stale_attr = $preview_stale ? '1' : '0';
 		echo '<div class="wrap trans-chrome-wrap" id="trans-chrome-root" data-preview-stale="' . esc_attr( $stale_attr ) . '">';
 		echo '<h1>' . esc_html__( 'Trans — Menu & Footer', 'trans' ) . '</h1>';
-		echo '<p class="description">' . esc_html__(
-			'Tạo menu/footer tiếng Anh cho Flatsome + Polylang Free. Không sửa file theme/core.',
-			'trans'
-		) . '</p>';
+
 
 		self::render_summary( $loc_assignment, $footer_info, $audit_rows );
 		self::render_tabs( $tab, $source_selected, $selected_locs );
@@ -377,7 +388,7 @@ final class ThemeChromeAdmin {
 	): void {
 		echo '<div class="trans-chrome-panel" role="region" aria-label="' . esc_attr__( 'Menu', 'trans' ) . '">';
 		echo '<h2>' . esc_html__( 'Menu theo ngôn ngữ', 'trans' ) . '</h2>';
-		echo '<p class="trans-chrome-steps">' . esc_html__( '1. Chọn menu Việt → 2. Xem trước → 3. Tạo hoặc cập nhật EN.', 'trans' ) . '</p>';
+
 
 		$fallback_locs = array();
 		foreach ( $loc_assignment as $row ) {
@@ -389,17 +400,18 @@ final class ThemeChromeAdmin {
 			echo '<div class="notice notice-warning"><p>' . esc_html(
 				sprintf(
 					/* translators: %s: location names. */
-					__( '/en/ đang fallback menu Việt tại: %s. Khách có thể thấy nhãn Việt nếu cache cũ. Hãy gán menu EN hiện có.', 'trans' ),
+					__( 'Các vị trí đang dùng menu Việt tạm trên /en/: %s.', 'trans' ),
 					implode( ', ', $fallback_locs )
 				)
 			) . '</p></div>';
 		}
 
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="trans-chrome-menu-form">';
 		echo '<input type="hidden" name="action" value="trans_chrome_preview_menu" />';
 		wp_nonce_field( 'trans_chrome_preview_menu' );
 
-		echo '<p><label for="trans-source-menu"><strong>' . esc_html__( 'Menu Việt nguồn', 'trans' ) . '</strong></label><br />';
+		echo '<div class="trans-chrome-menu-grid"><section class="trans-chrome-menu-source"><h3>' . esc_html__( 'Menu nguồn', 'trans' ) . '</h3>';
+		echo '<label for="trans-source-menu">' . esc_html__( 'Chọn menu tiếng Việt', 'trans' ) . '</label>';
 		echo '<select name="source_menu" id="trans-source-menu" required>';
 		echo '<option value="">' . esc_html__( '— Chọn —', 'trans' ) . '</option>';
 		foreach ( $menus as $menu ) {
@@ -412,9 +424,7 @@ final class ThemeChromeAdmin {
 				(int) $menu['count']
 			);
 		}
-		echo '</select></p>';
-
-		echo '<p><strong>' . esc_html__( 'Vị trí sẽ gán / kiểm tra', 'trans' ) . '</strong></p>';
+		echo '</select></section><section class="trans-chrome-menu-positions"><h3>' . esc_html__( 'Vị trí menu tiếng Anh', 'trans' ) . '</h3>';
 		echo '<ul class="trans-chrome-loc-list">';
 		foreach ( $locations as $loc => $label ) {
 			$row     = $loc_assignment[ $loc ] ?? array();
@@ -427,7 +437,7 @@ final class ThemeChromeAdmin {
 			echo '</div></li>';
 		}
 		echo '</ul>';
-		echo '<p class="description">' . esc_html__( 'Nên chọn Menu chính và Menu di động. Menu chân trang chỉ khi theme đang dùng location footer.', 'trans' ) . '</p>';
+		echo '</section></div>';
 
 		echo '<details class="trans-chrome-details"><summary>' . esc_html__( 'Chi tiết kỹ thuật', 'trans' ) . '</summary>';
 		echo '<ul>';
@@ -437,11 +447,25 @@ final class ThemeChromeAdmin {
 		echo '</ul></details>';
 
 		echo '<div class="trans-chrome-actions">';
-		submit_button( __( 'Xem trước', 'trans' ), 'secondary', 'submit', false );
+		submit_button( __( 'Xem trước menu', 'trans' ), 'primary', 'submit', false );
 		echo '</div></form>';
+
+
+		if ( is_array( $preview ) && ! empty( $preview['ok'] ) && is_array( $preview['items'] ) ) {
+			if ( $preview_stale ) {
+				echo '<div class="notice notice-warning trans-chrome-stale"><p>' . esc_html__(
+					'Lựa chọn menu/vị trí đã đổi sau lần xem trước. Hãy xem trước lại trước khi tạo hoặc cập nhật EN.',
+					'trans'
+				) . '</p></div>';
+			}
+			self::render_preview_block( $preview, $source_selected, $selected_locs, $preview_stale );
+		} elseif ( is_array( $preview ) && empty( $preview['ok'] ) ) {
+			echo '<div class="notice notice-error trans-chrome-flash"><p>' . esc_html( (string) ( $preview['message'] ?? '' ) ) . '</p></div>';
+		}
 
 		$managed_en = MenuSync::find_managed_en_menu_for_locations( array_keys( $locations ) );
 		if ( $managed_en > 0 ) {
+			echo '<details class="trans-chrome-details trans-chrome-menu-tools"' . ( false !== $relabel_result && null !== $relabel_result ? ' open' : '' ) . '><summary>' . esc_html__( 'Quản lý menu Anh đã có', 'trans' ) . '</summary>';
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="trans-chrome-actions">';
 			echo '<input type="hidden" name="action" value="trans_chrome_assign_menu" />';
 			wp_nonce_field( 'trans_chrome_assign_menu' );
@@ -463,18 +487,7 @@ final class ThemeChromeAdmin {
 			echo '</form>';
 
 			self::render_relabel_block( $managed_en, $relabel_result );
-		}
-
-		if ( is_array( $preview ) && ! empty( $preview['ok'] ) && is_array( $preview['items'] ) ) {
-			if ( $preview_stale ) {
-				echo '<div class="notice notice-warning trans-chrome-stale"><p>' . esc_html__(
-					'Lựa chọn menu/vị trí đã đổi sau lần xem trước. Hãy xem trước lại trước khi tạo hoặc cập nhật EN.',
-					'trans'
-				) . '</p></div>';
-			}
-			self::render_preview_block( $preview, $source_selected, $selected_locs, $preview_stale );
-		} elseif ( is_array( $preview ) && empty( $preview['ok'] ) ) {
-			echo '<div class="notice notice-error trans-chrome-flash"><p>' . esc_html( (string) ( $preview['message'] ?? '' ) ) . '</p></div>';
+			echo '</details>';
 		}
 
 		echo '</div>';
@@ -592,12 +605,20 @@ final class ThemeChromeAdmin {
 			echo '<span class="trans-chrome-badge ' . esc_attr( 'publish' === $status ? 'trans-chrome-badge--ok' : 'trans-chrome-badge--warn' ) . '">';
 			echo esc_html( 'publish' === $status ? __( 'Đã xuất bản', 'trans' ) : __( 'Nháp', 'trans' ) );
 			echo '</span></p>';
+			if ( 'publish' !== $status ) {
+				echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline-block;margin:0 0.5rem 0.5rem 0">';
+				echo '<input type="hidden" name="action" value="trans_chrome_publish_footer" />';
+				wp_nonce_field( 'trans_chrome_publish_footer' );
+				submit_button( __( 'Xuất bản footer tiếng Anh', 'trans' ), 'primary', 'submit', false );
+				echo '</form>';
+			}
 			$edit = get_edit_post_link( $target_id, 'raw' );
 			if ( is_string( $edit ) && '' !== $edit ) {
 				$btn = 'publish' === $status
 					? __( 'Mở footer tiếng Anh', 'trans' )
-					: __( 'Mở bản nháp tiếng Anh', 'trans' );
-				echo '<p><a class="button button-primary" href="' . esc_url( $edit ) . '">' . esc_html( $btn ) . '</a></p>';
+					: __( 'Mở bản nháp (tuỳ chọn)', 'trans' );
+				$class = 'publish' === $status ? 'button button-primary' : 'button button-secondary';
+				echo '<p style="display:inline-block;margin:0"><a class="' . esc_attr( $class ) . '" href="' . esc_url( $edit ) . '">' . esc_html( $btn ) . '</a></p>';
 			}
 		} else {
 			echo '<p>' . esc_html__( 'Chưa có bản Anh.', 'trans' ) . '</p>';
@@ -615,7 +636,7 @@ final class ThemeChromeAdmin {
 			submit_button( $label, $primary, 'submit', false );
 			echo '</form>';
 			echo '<p class="description">' . esc_html__(
-				'Nháp Anh → /en/ vẫn thấy footer Việt. Sau khi xuất bản block Anh, /en/ chuyển sang bản Anh. Trang / giữ footer Việt.',
+				'Nháp Anh → /en/ vẫn thấy footer Việt. Bấm Xuất bản footer tiếng Anh trên thẻ Bản Anh (không cần vào UX Builder). Trang / giữ footer Việt.',
 				'trans'
 			) . '</p>';
 		}
@@ -688,7 +709,7 @@ final class ThemeChromeAdmin {
 		echo '<div class="trans-chrome-panel" role="region" aria-label="' . esc_attr__( 'Nhãn giao diện', 'trans' ) . '">';
 		echo '<h2>' . esc_html__( 'Nhãn CTA & Easy TOC (EN)', 'trans' ) . '</h2>';
 		echo '<p class="description">' . esc_html__(
-			'Chỉ áp dụng khi Polylang = EN. Ô đã điền sẵn — chỉnh nếu cần rồi bấm Lưu. Guest chỉ đổi sau khi Lưu.',
+			'Nút 1 và Nút 2 tương ứng với vị trí trong Flatsome. Nhập nhãn tiếng Anh hoặc tạo đề xuất dịch, sau đó bấm Lưu để áp dụng cho giao diện tiếng Anh.',
 			'trans'
 		) . '</p>';
 
@@ -714,13 +735,13 @@ final class ThemeChromeAdmin {
 		$cards = array(
 			array(
 				'key'   => 'header_button_1',
-				'title' => __( 'Nút đăng ký', 'trans' ),
+				'title' => __( 'Nút 1', 'trans' ),
 				'vi'    => $vi_labels['button_1'] ?? '',
 				'cta'   => 1,
 			),
 			array(
 				'key'   => 'header_button_2',
-				'title' => __( 'Nút đăng nhập', 'trans' ),
+				'title' => __( 'Nút 2', 'trans' ),
 				'vi'    => $vi_labels['button_2'] ?? '',
 				'cta'   => 2,
 			),
@@ -800,7 +821,8 @@ final class ThemeChromeAdmin {
 		$source = wp_get_nav_menu_object( $source_selected );
 		$name   = $source ? (string) $source->name : '#' . $source_selected;
 		$locs   = array_map( array( self::class, 'friendly_location' ), $selected_locs );
-		echo '<h3>' . esc_html__( 'Xem trước', 'trans' ) . '</h3>';
+		echo '<section class="trans-chrome-menu-review" aria-labelledby="trans-chrome-menu-review-title">';
+		echo '<h3 id="trans-chrome-menu-review-title">' . esc_html__( 'Xem trước menu', 'trans' ) . '</h3>';
 		echo '<p class="description">' . esc_html(
 			sprintf(
 				/* translators: 1: menu name, 2: locations. */
@@ -879,7 +901,7 @@ final class ThemeChromeAdmin {
 		echo '<label><input type="checkbox" name="assign_locations" value="1" checked' . disabled( $stale, true, false ) . ' /> ';
 		echo esc_html__( 'Gán vào vị trí EN (bỏ qua vị trí đã có menu biên tập tay)', 'trans' ) . '</label>';
 		submit_button( __( 'Tạo / cập nhật menu tiếng Anh', 'trans' ), 'primary', 'submit', false );
-		echo '</form>';
+		echo '</form></section>';
 	}
 
 	/**
@@ -1062,19 +1084,11 @@ final class ThemeChromeAdmin {
 			echo '<div class="notice notice-error"><p>' . esc_html( (string) ( $relabel_result['message'] ?? '' ) ) . '</p></div>';
 			delete_transient( self::result_key( 'relabel' ) );
 		}
-		if ( self::TAB_FOOTER === $tab && 'footer_ok' === $code && is_array( $footer_result ) ) {
-			$tid = (int) ( $footer_result['target_block_id'] ?? 0 );
-			echo '<div class="notice notice-success"><p>' . esc_html( (string) ( $footer_result['message'] ?? '' ) );
-			if ( $tid > 0 ) {
-				$edit = get_edit_post_link( $tid, 'raw' );
-				if ( is_string( $edit ) && '' !== $edit ) {
-					echo ' <a href="' . esc_url( $edit ) . '">' . esc_html__( 'Mở bản nháp', 'trans' ) . '</a>';
-				}
-			}
-			echo '</p></div>';
+		if ( self::TAB_FOOTER === $tab && in_array( $code, array( 'footer_ok', 'footer_publish_ok' ), true ) && is_array( $footer_result ) ) {
+			echo '<div class="notice notice-success"><p>' . esc_html( (string) ( $footer_result['message'] ?? '' ) ) . '</p></div>';
 			delete_transient( self::result_key( 'footer' ) );
 		}
-		if ( self::TAB_FOOTER === $tab && 'footer_fail' === $code && is_array( $footer_result ) ) {
+		if ( self::TAB_FOOTER === $tab && in_array( $code, array( 'footer_fail', 'footer_publish_fail' ), true ) && is_array( $footer_result ) ) {
 			echo '<div class="notice notice-error"><p>' . esc_html( (string) ( $footer_result['message'] ?? '' ) ) . '</p></div>';
 			delete_transient( self::result_key( 'footer' ) );
 		}
@@ -1329,7 +1343,7 @@ final class ThemeChromeAdmin {
 			return $raw;
 		}
 		$code = isset( $_GET['trans_chrome'] ) ? sanitize_key( (string) wp_unslash( $_GET['trans_chrome'] ) ) : '';
-		if ( in_array( $code, array( 'footer_ok', 'footer_fail' ), true ) ) {
+		if ( in_array( $code, array( 'footer_ok', 'footer_fail', 'footer_publish_ok', 'footer_publish_fail' ), true ) ) {
 			return self::TAB_FOOTER;
 		}
 		if ( in_array( $code, array( 'refresh_ok', 'refresh_fail', 'audit' ), true ) ) {

@@ -3,6 +3,8 @@
  * Đề xuất cập nhật bản Anh khi nguồn đổi (M3).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -95,17 +97,55 @@ final class Proposals {
 		if ( $job_id <= 0 ) {
 			return null;
 		}
+		$map = self::map_for_job_ids( array( $job_id ) );
+
+		return $map[ $job_id ] ?? null;
+	}
+
+	/**
+	 * Một truy vấn cho nhiều job (trang hàng đợi / polling).
+	 *
+	 * @param list<int> $job_ids
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function map_for_job_ids( array $job_ids ): array {
+		$ids = array();
+		foreach ( $job_ids as $id ) {
+			$id = (int) $id;
+			if ( $id > 0 ) {
+				$ids[ $id ] = $id;
+			}
+		}
+		$ids = array_values( $ids );
+		if ( array() === $ids ) {
+			return array();
+		}
 		global $wpdb;
 
-		$row = $wpdb->get_row(
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		$rows         = $wpdb->get_results(
 			$wpdb->prepare(
-				'SELECT * FROM ' . Schema::proposals_table() . ' WHERE job_id = %d ORDER BY id DESC LIMIT 1',
-				$job_id
+				'SELECT * FROM ' . Schema::proposals_table() . " WHERE job_id IN ({$placeholders}) ORDER BY id DESC",
+				...$ids
 			),
 			ARRAY_A
 		);
+		$out = array();
+		if ( ! is_array( $rows ) ) {
+			return $out;
+		}
+		foreach ( $rows as $row ) {
+			$jid = (int) ( $row['job_id'] ?? 0 );
+			if ( $jid <= 0 || isset( $out[ $jid ] ) ) {
+				continue;
+			}
+			$hydrated = self::hydrate( $row );
+			if ( is_array( $hydrated ) ) {
+				$out[ $jid ] = $hydrated;
+			}
+		}
 
-		return is_array( $row ) ? self::hydrate( $row ) : null;
+		return $out;
 	}
 
 	/**
@@ -207,6 +247,32 @@ final class Proposals {
 		$status  = (string) $target->post_status;
 		$slug    = (string) $target->post_name;
 
+		$mode = isset( $fields['mode'] ) && Translator::MODE_FAKE === $fields['mode']
+			? Translator::MODE_FAKE
+			: Translator::MODE_LIVE;
+		if ( Translator::MODE_FAKE === $mode && ! FakeProvider::enabled() ) {
+			self::transition( $proposal_id, self::APPLYING, self::PENDING, $user_id );
+			return self::result(
+				'fake_provider_blocked',
+				__( 'Đề xuất FakeProvider nhưng môi trường vận hành không cho phép FakeProvider. Không áp dụng.', 'trans' ),
+				$proposal_id
+			);
+		}
+		$gate = TranslationQuality::check_fields_against_source(
+			$source,
+			array(
+				'title'           => $title,
+				'excerpt'         => $excerpt,
+				'content'         => $content,
+				'attachment_alts' => isset( $fields['attachment_alts'] ) && is_array( $fields['attachment_alts'] ) ? $fields['attachment_alts'] : array(),
+			),
+			$mode
+		);
+		if ( ! $gate['ok'] ) {
+			self::transition( $proposal_id, self::APPLYING, self::PENDING, $user_id );
+			return self::result( $gate['code'], $gate['message'], $proposal_id );
+		}
+
 		$updated = Worker::without_kses_public(
 			static function () use ( $target, $title, $excerpt, $content, $status, $slug ) {
 				return wp_update_post(
@@ -225,6 +291,10 @@ final class Proposals {
 		if ( is_wp_error( $updated ) || ! $updated ) {
 			self::transition( $proposal_id, self::APPLYING, self::PENDING, $user_id );
 			return self::result( 'apply_failed', __( 'Không áp dụng được đề xuất. Đề xuất vẫn chờ duyệt.', 'trans' ), $proposal_id );
+		}
+
+		if ( isset( $fields['attachment_alts'] ) && is_array( $fields['attachment_alts'] ) ) {
+			ImageAlt::store_on_post( (int) $target->ID, $fields['attachment_alts'] );
 		}
 
 		// Không ghi Rank Math: SEO trên bản Anh do biên tập viên nhập tay, giữ nguyên khi áp dụng nội dung.

@@ -3,6 +3,8 @@
  * Dịch một bài qua Chat Completions rồi mới cho ghi.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -18,6 +20,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class Translator {
 
+	public const MODE_LIVE = 'live';
+	public const MODE_FAKE = 'fake';
+
 	/**
 	 * @return array{
 	 *     ok: bool,
@@ -31,18 +36,37 @@ final class Translator {
 	 *     segments: int,
 	 *     cache_hits: int,
 	 *     http_requests: int,
-	 *     warnings: list<string>
+	 *     warnings: list<string>,
+	 *     attachment_alts: array<int, string>,
+	 *     mode: string
 	 * }
 	 */
-	public static function translate_post( \WP_Post $post ): array {
+	public static function translate_post( \WP_Post $post, string $mode = self::MODE_LIVE, bool $fresh = false ): array {
+		$mode = self::MODE_FAKE === $mode ? self::MODE_FAKE : self::MODE_LIVE;
+		if ( self::MODE_FAKE === $mode && ! FakeProvider::enabled() ) {
+			return self::failure(
+				'fake_provider_blocked',
+				__( 'Job FakeProvider nhưng worker vận hành không cho phép FakeProvider. Không ghi nháp.', 'trans' ),
+				0,
+				0,
+				0,
+				0,
+				0
+			);
+		}
+
 		Schema::migrate();
 		$fields = array(
 			'title'   => (string) $post->post_title,
 			'excerpt' => (string) $post->post_excerpt,
 			'content' => (string) $post->post_content,
 		);
-		$batch  = Segments::collect( $fields['title'], $fields['excerpt'], $fields['content'] );
-		$empty  = self::success( $fields['title'], $fields['excerpt'], $fields['content'], 0, 0, 0, 0, 0, array() );
+		$media  = ImageAlt::collect_media_segments( $post );
+		$batch  = array_merge(
+			Segments::collect( $fields['title'], $fields['excerpt'], $fields['content'] ),
+			$media['segments']
+		);
+		$empty  = self::success( $fields['title'], $fields['excerpt'], $fields['content'], 0, 0, 0, 0, 0, array(), array(), $mode );
 		if ( array() === $batch ) {
 			return $empty;
 		}
@@ -55,20 +79,24 @@ final class Translator {
 		foreach ( $batch as $segment ) {
 			$key = SegmentCache::key( $segment['role'], $segment['context'], $segment['text'] );
 			if ( isset( $seen[ $key ] ) ) {
-				++$hits;
 				if ( isset( $seen[ $key ]['cached'] ) ) {
+					++$hits;
 					$resolved[ $segment['id'] ] = $seen[ $key ]['cached'];
 				} else {
 					$aliases[ $segment['id'] ] = $seen[ $key ]['id'];
 				}
 				continue;
 			}
-			$cached = SegmentCache::get( $key );
+			$cached = $fresh ? null : SegmentCache::get( $key );
 			if ( is_string( $cached ) ) {
-				++$hits;
-				$resolved[ $segment['id'] ] = $cached;
-				$seen[ $key ]               = array( 'cached' => $cached );
-				continue;
+				$quality = TranslationQuality::check_segment( $segment, $cached, $mode );
+				if ( $quality['ok'] ) {
+					++$hits;
+					$resolved[ $segment['id'] ] = $cached;
+					$seen[ $key ]               = array( 'cached' => $cached );
+					continue;
+				}
+				// Cache cũ không đạt kiểm tra → coi như miss, không dùng.
 			}
 			$segment['cache_key'] = $key;
 			$pending[]            = $segment;
@@ -78,33 +106,56 @@ final class Translator {
 		$prompt     = 0;
 		$completion = 0;
 		$requests   = 0;
-		foreach ( self::chunks( $pending ) as $chunk ) {
-			$glossary = Glossary::relevant( $chunk );
-			$result   = ChatClient::translate( $chunk, $glossary );
-			$prompt     += $result['prompt_tokens'];
-			$completion += $result['completion_tokens'];
-			$requests   += $result['requests'];
-			if ( ! $result['ok'] ) {
-				return self::failure( $result['code'], $result['message'], $prompt, $completion, count( $batch ), $hits, $requests );
-			}
-			foreach ( $chunk as $segment ) {
-				if ( ! isset( $result['segments'][ $segment['id'] ] ) ) {
-					return self::failure( 'missing_segment', __( 'Thiếu segment trong kết quả dịch. Chưa ghi đè bản đích.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
+
+		if ( self::MODE_FAKE === $mode ) {
+			foreach ( $pending as $segment ) {
+				$model_text = self::fake_translate_segment( (string) $segment['text'] );
+				$quality    = TranslationQuality::check_segment( $segment, $model_text, $mode );
+				if ( ! $quality['ok'] ) {
+					return self::failure( $quality['code'], $quality['message'], $prompt, $completion, count( $batch ), $hits, $requests );
 				}
-				$model_text = $result['segments'][ $segment['id'] ];
-				if ( null === Segments::restore( $model_text, $segment['placeholders'] ) ) {
-					return self::failure( 'placeholder_changed', __( 'Placeholder trong kết quả dịch bị đổi. Chưa ghi đè bản đích.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
+				if ( ! $fresh ) {
+					SegmentCache::put( $segment['cache_key'], $model_text );
 				}
-				SegmentCache::put( $segment['cache_key'], $model_text );
 				$resolved[ $segment['id'] ] = $model_text;
+			}
+		} else {
+			foreach ( self::chunks( $pending ) as $chunk ) {
+				$glossary = Glossary::relevant( $chunk );
+				$result   = ChatClient::translate( $chunk, $glossary );
+				$prompt     += $result['prompt_tokens'];
+				$completion += $result['completion_tokens'];
+				$requests   += $result['requests'];
+				if ( ! $result['ok'] ) {
+					return self::failure( $result['code'], $result['message'], $prompt, $completion, count( $batch ), $hits, $requests );
+				}
+				foreach ( $chunk as $segment ) {
+					if ( ! isset( $result['segments'][ $segment['id'] ] ) ) {
+						return self::failure( TranslationQuality::MISSING, __( 'Thiếu segment trong kết quả dịch. Chưa ghi đè bản đích.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
+					}
+					$model_text = $result['segments'][ $segment['id'] ];
+					$quality    = TranslationQuality::check_segment( $segment, $model_text, $mode );
+					if ( ! $quality['ok'] ) {
+						return self::failure( $quality['code'], $quality['message'], $prompt, $completion, count( $batch ), $hits, $requests );
+					}
+					if ( ! $fresh ) {
+					SegmentCache::put( $segment['cache_key'], $model_text );
+				}
+					$resolved[ $segment['id'] ] = $model_text;
+				}
 			}
 		}
 
 		foreach ( $aliases as $id => $leader ) {
 			if ( ! isset( $resolved[ $leader ] ) ) {
-				return self::failure( 'missing_segment', __( 'Thiếu segment trong kết quả dịch. Chưa ghi đè bản đích.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
+				return self::failure( TranslationQuality::MISSING, __( 'Thiếu segment trong kết quả dịch. Chưa ghi đè bản đích.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
 			}
 			$resolved[ $id ] = $resolved[ $leader ];
+		}
+
+		$quality = TranslationQuality::check_resolved( $batch, $resolved, $mode );
+		if ( ! $quality['ok'] ) {
+			return self::failure( $quality['code'], $quality['message'], $prompt, $completion, count( $batch ), $hits, $requests );
 		}
 
 		$applied = array();
@@ -119,6 +170,14 @@ final class Translator {
 			$applied[ $name ] = $one['text'];
 		}
 
+		$attachment_alts = array();
+		foreach ( $media['map'] as $segment_id => $attachment_id ) {
+			if ( ! isset( $resolved[ $segment_id ] ) ) {
+				return self::failure( TranslationQuality::MISSING, __( 'Thiếu segment trong kết quả dịch. Chưa ghi đè bản đích.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
+			}
+			$attachment_alts[ (int) $attachment_id ] = ImageAlt::format_plain( (string) $resolved[ $segment_id ] );
+		}
+
 		$warnings = array_merge( Glossary::warnings( $batch, $resolved ), FlatsomeShortcodes::warnings() );
 
 		return self::success(
@@ -130,7 +189,9 @@ final class Translator {
 			count( $batch ),
 			$hits,
 			$requests,
-			$warnings
+			$warnings,
+			$attachment_alts,
+			$mode
 		);
 	}
 
@@ -194,8 +255,15 @@ final class Translator {
 			$key    = SegmentCache::key( 'menu_label', 'nav_menu', $text );
 			$cached = SegmentCache::get( $key );
 			if ( is_string( $cached ) ) {
-				$resolved[ $text ] = $cached;
-				continue;
+				$seg = array(
+					'id'           => 'cache',
+					'text'         => $text,
+					'placeholders' => array(),
+				);
+				if ( TranslationQuality::check_segment( $seg, $cached, self::MODE_LIVE )['ok'] ) {
+					$resolved[ $text ] = $cached;
+					continue;
+				}
 			}
 			$id = 'm' . $i;
 			++$i;
@@ -206,11 +274,6 @@ final class Translator {
 				'context'   => 'nav_menu',
 				'cache_key' => $key,
 			);
-		}
-
-		$text_by_id = array();
-		foreach ( $pending as $segment ) {
-			$text_by_id[ $segment['id'] ] = $segment['text'];
 		}
 
 		foreach ( self::chunks( $pending ) as $chunk ) {
@@ -233,6 +296,23 @@ final class Translator {
 					);
 				}
 				$model_text = $result['segments'][ $segment['id'] ];
+				$quality    = TranslationQuality::check_segment(
+					array(
+						'id'           => $segment['id'],
+						'text'         => $segment['text'],
+						'placeholders' => array(),
+					),
+					$model_text,
+					self::MODE_LIVE
+				);
+				if ( ! $quality['ok'] ) {
+					return array(
+						'ok'      => false,
+						'code'    => $quality['code'],
+						'message' => $quality['message'],
+						'texts'   => array(),
+					);
+				}
 				SegmentCache::put( $segment['cache_key'], $model_text );
 				$resolved[ $segment['text'] ] = $model_text;
 			}
@@ -280,10 +360,42 @@ final class Translator {
 	}
 
 	/**
-	 * @param list<string> $warnings
-	 * @return array{ok: bool, code: string, message: string, title: string, excerpt: string, content: string, prompt_tokens: int, completion_tokens: int, segments: int, cache_hits: int, http_requests: int, warnings: list<string>}
+	 * Fake: chỉ gắn MARKER lên phần chữ giữa placeholder (giống ClassicHtml/Flatsome).
 	 */
-	private static function success( string $title, string $excerpt, string $content, int $prompt, int $completion, int $segments, int $hits, int $requests, array $warnings ): array {
+	private static function fake_translate_segment( string $text ): string {
+		$parts = preg_split( '/(\[\[t\d+\]\])/', $text, -1, PREG_SPLIT_DELIM_CAPTURE );
+		if ( ! is_array( $parts ) || array() === $parts ) {
+			return FakeProvider::translate( $text );
+		}
+		$out = '';
+		foreach ( $parts as $part ) {
+			if ( '' === $part ) {
+				continue;
+			}
+			if ( 1 === preg_match( '/^\[\[t\d+\]\]$/', $part ) ) {
+				$out .= $part;
+				continue;
+			}
+			if ( '' === trim( $part ) ) {
+				$out .= $part;
+				continue;
+			}
+			if ( 1 === preg_match( '/^(\s*)(\S(?:.*\S)?)(\s*)$/s', $part, $matches ) ) {
+				$out .= $matches[1] . FakeProvider::translate( $matches[2] ) . $matches[3];
+				continue;
+			}
+			$out .= FakeProvider::translate( $part );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * @param list<string>       $warnings
+	 * @param array<int, string> $attachment_alts
+	 * @return array{ok: bool, code: string, message: string, title: string, excerpt: string, content: string, prompt_tokens: int, completion_tokens: int, segments: int, cache_hits: int, http_requests: int, warnings: list<string>, attachment_alts: array<int, string>, mode: string}
+	 */
+	private static function success( string $title, string $excerpt, string $content, int $prompt, int $completion, int $segments, int $hits, int $requests, array $warnings, array $attachment_alts = array(), string $mode = self::MODE_LIVE ): array {
 		return array(
 			'ok'                => true,
 			'code'              => 'ok',
@@ -297,11 +409,13 @@ final class Translator {
 			'cache_hits'        => $hits,
 			'http_requests'     => $requests,
 			'warnings'          => $warnings,
+			'attachment_alts'   => $attachment_alts,
+			'mode'              => $mode,
 		);
 	}
 
 	/**
-	 * @return array{ok: bool, code: string, message: string, title: string, excerpt: string, content: string, prompt_tokens: int, completion_tokens: int, segments: int, cache_hits: int, http_requests: int, warnings: list<string>}
+	 * @return array{ok: bool, code: string, message: string, title: string, excerpt: string, content: string, prompt_tokens: int, completion_tokens: int, segments: int, cache_hits: int, http_requests: int, warnings: list<string>, attachment_alts: array<int, string>, mode: string}
 	 */
 	private static function failure( string $code, string $message, int $prompt, int $completion, int $segments, int $hits, int $requests ): array {
 		return array(
@@ -317,6 +431,8 @@ final class Translator {
 			'cache_hits'        => $hits,
 			'http_requests'     => $requests,
 			'warnings'          => array(),
+			'attachment_alts'   => array(),
+			'mode'              => '',
 		);
 	}
 }

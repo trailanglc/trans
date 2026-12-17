@@ -3,6 +3,8 @@
  * Quyền tập trung cho Trans (M4 mở rộng được sau).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

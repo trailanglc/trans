@@ -1,11 +1,16 @@
 <?php
 /**
  * Đóng nghiệm thu M2 trên staging: Flatsome + shared block + SEO fixture + baseline.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit( 1 );
 }
+
+require_once __DIR__ . '/_bootstrap-fake.php';
 
 $admin = get_user_by( 'login', 'admin' );
 wp_set_current_user( $admin instanceof WP_User ? (int) $admin->ID : 1 );

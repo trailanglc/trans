@@ -3,11 +3,15 @@
  * Kiểm thử M3: đề xuất cập nhật, giữ chỉnh tay, xung đột, áp dụng hai lần.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/_bootstrap-fake.php';
 
 if ( ! defined( 'TRANS_USE_FAKE_PROVIDER' ) ) {
 	define( 'TRANS_USE_FAKE_PROVIDER', true );

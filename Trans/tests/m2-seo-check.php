@@ -1,6 +1,9 @@
 <?php
 /**
  * Kiểm SEO fixture M2 (publish tạm rồi hoàn nguyên) + baseline.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

@@ -3,6 +3,8 @@
  * Truy vấn chọn bài cho bulk — chỉ ID, keyset, bounded memory.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

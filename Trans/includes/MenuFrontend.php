@@ -3,6 +3,8 @@
  * Menu EN: remap link lúc render; ẩn mục thiếu bản Anh công khai.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

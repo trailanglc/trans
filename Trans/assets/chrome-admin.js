@@ -1,3 +1,8 @@
+/**
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
+ */
+
 (function () {
 	var root = document.getElementById('trans-chrome-root');
 	if (!root) {

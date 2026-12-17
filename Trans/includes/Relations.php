@@ -3,6 +3,8 @@
  * Term, trang cha, UX Block và link nội bộ sau khi có nháp Anh.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -109,7 +111,18 @@ final class Relations {
 			if ( $user_id <= 0 ) {
 				return 0;
 			}
-			$queued = Enqueue::attempt( $source_block_id, $user_id );
+			if ( Worker::is_direct() ) {
+				$result = Enqueue::direct( $source_block_id, $user_id );
+				return in_array( $result['code'], array( 'linked', 'draft_created' ), true ) ? (int) $result['target_post_id'] : 0;
+			}
+			// Nested UX Block: giữ chỗ ngoài giới hạn hàng chờ người dùng; quyền theo requested_by của job cha.
+			$queued = Enqueue::attempt(
+				$source_block_id,
+				$user_id,
+				array(
+					'bypass_limit' => true,
+				)
+			);
 			if ( 'linked' === $queued['code'] && $queued['target_post_id'] > 0 ) {
 				return $queued['target_post_id'];
 			}

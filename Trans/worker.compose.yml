@@ -1,0 +1,22 @@
+# From multi-lang: docker compose -f docker-compose.yml -f Trans/worker.compose.yml up -d trans-worker
+services:
+  trans-worker:
+    image: wordpress:cli-php8.3
+    user: "501:20"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 150s
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./site:/var/www/html
+      - ./Trans:/var/www/html/wp-content/plugins/Trans:ro
+    environment:
+      HOME: /tmp
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          wp trans work --wait=120 --limit=5 || sleep 10
+        done

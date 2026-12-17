@@ -3,6 +3,8 @@
  * Thao tác trên danh sách bài viết và trang.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -84,7 +86,7 @@ final class PostAction {
 			admin_url( 'admin-post.php?action=trans_enqueue&post_id=' . (int) $post->ID ),
 			'trans_enqueue_' . (int) $post->ID
 		);
-		$actions['trans'] = '<a href="' . esc_url( $url ) . '">' . esc_html__( 'Tạo bản tiếng Anh', 'trans' ) . '</a>';
+		$actions['trans'] = '<a href="' . esc_url( $url ) . '">' . esc_html__( 'Dịch ngay sang tiếng Anh', 'trans' ) . '</a>';
 
 		return $actions;
 	}
@@ -95,7 +97,7 @@ final class PostAction {
 			'endpoint'            => __( 'Trans: endpoint không gửi được.', 'trans' ),
 			'model'               => __( 'Trans: model không dùng được.', 'trans' ),
 			'rate_limit'          => __( 'Trans: API giới hạn tần suất.', 'trans' ),
-			'timeout'             => __( 'Trans: hết thời gian chờ, chi phí chưa rõ.', 'trans' ),
+			'timeout'             => __( 'Trans: hết thời gian chờ API.', 'trans' ),
 			'server'              => __( 'Trans: API lỗi máy chủ.', 'trans' ),
 			'invalid_json'        => __( 'Trans: phản hồi JSON không hợp lệ.', 'trans' ),
 			'response_format'     => __( 'Trans: endpoint/model không chấp nhận JSON mode.', 'trans' ),
@@ -104,6 +106,7 @@ final class PostAction {
 			'provider_changed'    => __( 'Trans: cấu hình provider hoặc glossary đã đổi, hãy xếp lại job.', 'trans' ),
 			'provider_blocked'    => __( 'Trans: host chưa được phép gửi.', 'trans' ),
 			'provider_off'        => __( 'Trans: chưa đủ cấu hình API.', 'trans' ),
+			'cancelled'           => __( 'Trans: job đã được hủy.', 'trans' ),
 		);
 
 		return $labels[ $code ] ?? __( 'Trans: lần dịch trước thất bại.', 'trans' );
@@ -113,8 +116,8 @@ final class PostAction {
 		$post_id = isset( $_REQUEST['post_id'] ) ? absint( wp_unslash( $_REQUEST['post_id'] ) ) : 0;
 		check_admin_referer( 'trans_enqueue_' . $post_id );
 
-		$result = Enqueue::attempt( $post_id, get_current_user_id() );
-		$result = self::drain_after_enqueue( $post_id, $result );
+		// Dịch trực tiếp từ danh sách nội dung.
+		$result = Enqueue::direct( $post_id, get_current_user_id() );
 		self::redirect_list( $post_id, $result );
 	}
 
@@ -122,81 +125,8 @@ final class PostAction {
 		$post_id = isset( $_REQUEST['post_id'] ) ? absint( wp_unslash( $_REQUEST['post_id'] ) ) : 0;
 		check_admin_referer( 'trans_propose_' . $post_id );
 
-		$result = Enqueue::propose( $post_id, get_current_user_id() );
-		$result = self::drain_after_enqueue( $post_id, $result );
+		$result = Enqueue::direct( $post_id, get_current_user_id(), true );
 		self::redirect_list( $post_id, $result );
-	}
-
-	/**
-	 * Chạy đúng job vừa xếp (và UX Block lồng bên trong run_job). Không quét hàng đợi chung.
-	 *
-	 * @param array{code: string, message: string, job_id: int, target_post_id: int, job_status: string} $result
-	 * @return array{code: string, message: string, job_id: int, target_post_id: int, job_status: string}
-	 */
-	private static function drain_after_enqueue( int $post_id, array $result ): array {
-		if ( ! in_array( $result['code'], array( 'queued', 'in_progress' ), true ) ) {
-			return $result;
-		}
-		$job_id = (int) ( $result['job_id'] ?? 0 );
-		if ( $job_id <= 0 ) {
-			return $result;
-		}
-
-		Worker::run_job( $job_id );
-
-		$map    = Languages::resolve();
-		$linked = $map->translation( $post_id, SiteStatus::TARGET_SLUG );
-		$fresh  = Jobs::job( $job_id );
-		$status = is_array( $fresh ) ? (string) ( $fresh['status'] ?? '' ) : '';
-		$code   = is_array( $fresh ) ? (string) ( $fresh['result_code'] ?? '' ) : '';
-
-		// Ưu tiên báo lỗi/stale của đúng job vừa chạy — kể cả khi đã có bản Anh (proposal thất bại).
-		if ( is_array( $fresh ) && in_array( $status, array( Jobs::FAILED, Jobs::STALE, Jobs::CONFLICT, Jobs::RECONCILE ), true ) ) {
-			$result['code']       = '' !== $code ? $code : $status;
-			$result['job_id']     = $job_id;
-			$result['job_status'] = $status;
-			$result['message']    = is_string( $fresh['error_message'] ?? null ) && '' !== (string) $fresh['error_message']
-				? (string) $fresh['error_message']
-				: self::failure_label( $result['code'] );
-			if ( null !== $linked && get_post( $linked ) ) {
-				$result['target_post_id'] = (int) $linked;
-			}
-
-			return $result;
-		}
-
-		if ( null !== $linked && get_post( $linked ) ) {
-			$result['target_post_id'] = (int) $linked;
-			$pending                  = Proposals::pending_for_target( $linked );
-			if ( is_array( $pending ) && (int) ( $pending['job_id'] ?? 0 ) === $job_id ) {
-				$result['code']       = 'proposal_ready';
-				$result['job_status'] = Proposals::PENDING;
-				$result['message']    = __( 'Đã tạo đề xuất cập nhật bản Anh.', 'trans' );
-			} elseif ( Jobs::COMPLETED === $status && 'proposal_created' === $code ) {
-				$result['code']       = 'proposal_ready';
-				$result['job_status'] = Jobs::COMPLETED;
-				$result['message']    = __( 'Đã tạo đề xuất cập nhật bản Anh.', 'trans' );
-			} elseif ( Jobs::COMPLETED === $status && 'draft_created' === $code ) {
-				$result['code']       = 'linked';
-				$result['job_status'] = Jobs::COMPLETED;
-				$result['message']    = __( 'Đã tạo bản nháp tiếng Anh.', 'trans' );
-			} else {
-				$result['code']       = 'linked';
-				$result['job_status'] = $status !== '' ? $status : Jobs::COMPLETED;
-				$result['message']    = __( 'Đã có bản tiếng Anh.', 'trans' );
-			}
-
-			return $result;
-		}
-
-		$open = Jobs::open_for_source( $post_id );
-		if ( is_array( $open ) ) {
-			$result['code']       = 'in_progress';
-			$result['job_id']     = (int) $open['id'];
-			$result['job_status'] = (string) $open['status'];
-		}
-
-		return $result;
 	}
 
 	public static function handle_apply(): void {
@@ -291,16 +221,6 @@ final class PostAction {
 					(int) ( $usage['http_requests'] ?? 0 )
 				)
 			);
-			if ( ! empty( $usage['prompt_tokens'] ) || ! empty( $usage['completion_tokens'] ) ) {
-				echo ' ' . esc_html(
-					sprintf(
-						/* translators: 1: prompt tokens, 2: completion tokens. */
-						__( 'Token: %1$d prompt, %2$d completion.', 'trans' ),
-						(int) $usage['prompt_tokens'],
-						(int) $usage['completion_tokens']
-					)
-				);
-			}
 		}
 		echo '</p>';
 		if ( array() !== $parts['block_missing'] ) {
@@ -390,15 +310,27 @@ final class PostAction {
 			return;
 		}
 		$messages = array(
-			'queued'              => __( 'Đã đưa bài vào hàng đợi. Bản tiếng Anh sẽ là nháp sau khi worker chạy.', 'trans' ),
-			'in_progress'         => __( 'Job này đang được xử lý. Không tạo thêm bản dịch.', 'trans' ),
+			'queued'              => __( 'Đã đưa bài vào hàng đợi nền. Có thể rời trang; theo dõi tại Trans → Hàng đợi dịch.', 'trans' ),
+			'queued_no_schedule'  => __( 'Đã xếp hàng, chưa hẹn được worker. Job vẫn trong hàng đợi; chạy wp trans work --limit=5 hoặc Hẹn lại worker trên trang Hàng đợi. Không cần bấm dịch lại.', 'trans' ),
+			'in_progress'         => __( 'Job này đang chờ hoặc đang chạy. Không tạo thêm bản dịch.', 'trans' ),
+			'queue_full'          => __( 'Hàng chờ đã đầy. Hãy đợi job xong hoặc tăng giới hạn tại Hàng đợi dịch.', 'trans' ),
+			'lock_busy'           => __( 'Hàng đợi đang bận (tranh khóa). Hãy thử lại sau vài giây.', 'trans' ),
+			'lock_error'          => __( 'Không lấy được khóa hàng đợi do lỗi database. Kiểm tra MariaDB/MySQL.', 'trans' ),
+			'db_query_error'      => __( 'Lỗi truy vấn database khi xếp hàng. Kiểm tra schema Trans.', 'trans' ),
+			'schema_error'        => __( 'Thiếu bảng/cột Trans. Hãy mở lại Settings hoặc Hàng đợi để chạy migration.', 'trans' ),
+			'db_permission'       => __( 'Database thiếu quyền cần thiết cho hàng đợi.', 'trans' ),
 			'linked'              => __( 'Đã có bản nháp tiếng Anh (SEO Rank Math để biên tập tay).', 'trans' ),
+			'draft_created'       => __( 'Đã tạo bản nháp tiếng Anh.', 'trans' ),
+			'proposal_created'    => __( 'Đã tạo đề xuất cập nhật bản Anh.', 'trans' ),
 			'proposal_ready'      => __( 'Đã tạo đề xuất cập nhật nội dung bản Anh. SEO tay không bị đụng.', 'trans' ),
 			'not_ready'           => __( 'Chưa thể nhận job vì Polylang hoặc cặp slug vi/en chưa sẵn sàng.', 'trans' ),
 			'wrong_language'      => __( 'Chỉ tạo bản tiếng Anh từ bài đã được gán tiếng Việt.', 'trans' ),
 			'forbidden'           => __( 'Bạn không có quyền sửa bài nguồn hoặc tạo bài đích.', 'trans' ),
-			'provider_off'        => __( 'Chưa đủ Base URL, model hoặc API key. Provider giả lập chỉ dùng khi môi trường kiểm thử đặt TRANS_USE_FAKE_PROVIDER=1.', 'trans' ),
-			'provider_blocked'    => __( 'Host hoặc endpoint chưa được phép gửi. Xác nhận host và dùng HTTPS công khai.', 'trans' ),
+			'provider_off'           => __( 'Chưa đủ Base URL, model hoặc API key. Không dùng FakeProvider trên Admin/WP-Cron/CLI vận hành.', 'trans' ),
+			'provider_blocked'       => __( 'Host hoặc endpoint chưa được phép gửi. Xác nhận host và dùng HTTPS công khai.', 'trans' ),
+			'fake_provider_blocked'  => __( 'Job/đề xuất FakeProvider bị chặn trên môi trường vận hành. Chỉ chạy trong bootstrap kiểm thử.', 'trans' ),
+			'fake_provider_output'   => __( 'Bản dịch chứa tiền tố EN:. Hãy thử lại.', 'trans' ),
+			'empty_translation'      => __( 'Segment có chữ nhưng bản dịch rỗng. Không ghi bản đích.', 'trans' ),
 			'invalid_post'        => __( 'Bài không nằm trong phạm vi post, page hoặc UX Block.', 'trans' ),
 			'failed'              => __( 'Không xếp được job.', 'trans' ),
 			'no_target'           => __( 'Chưa có bản tiếng Anh để tạo đề xuất.', 'trans' ),
@@ -416,7 +348,7 @@ final class PostAction {
 			'endpoint'            => __( 'Endpoint không gửi được. Bản Anh hiện có (nếu có) không bị ghi đè.', 'trans' ),
 			'model'               => __( 'Model không dùng được. Bản Anh hiện có (nếu có) không bị ghi đè.', 'trans' ),
 			'rate_limit'          => __( 'API giới hạn tần suất. Hãy thử lại sau.', 'trans' ),
-			'timeout'             => __( 'Hết thời gian chờ API. Chi phí có thể chưa rõ; bản Anh hiện có không bị ghi đè.', 'trans' ),
+			'timeout'             => __( 'Hết thời gian chờ API. Bản Anh hiện có không bị ghi đè.', 'trans' ),
 			'server'              => __( 'API lỗi máy chủ. Bản Anh hiện có (nếu có) không bị ghi đè.', 'trans' ),
 			'invalid_json'        => __( 'Phản hồi JSON không hợp lệ. Chưa ghi đè bản đích.', 'trans' ),
 			'response_format'     => __( 'Endpoint hoặc model không chấp nhận response_format JSON object. Không gửi lại request.', 'trans' ),
@@ -426,15 +358,39 @@ final class PostAction {
 			'source_changed'      => __( 'Nguồn đã đổi sau khi xếp hàng. Job quá hạn.', 'trans' ),
 			'target_changed'      => __( 'Bản Anh đã đổi trong lúc dịch. Hãy tạo lại đề xuất.', 'trans' ),
 			'proposal_failed'     => __( 'Không lưu được đề xuất cập nhật.', 'trans' ),
+			'group_queued'        => __( 'Đã xếp nhóm vào hàng đợi nền.', 'trans' ),
+			'retried'             => __( 'Đã xếp lại job vào hàng đợi.', 'trans' ),
+			'rescheduled'         => __( 'Đã hẹn lại worker (chỉ lịch, không dịch trong request này).', 'trans' ),
+			'already_scheduled'   => __( 'Đã có lịch worker phù hợp.', 'trans' ),
+			'no_work'             => __( 'Không có job chờ để hẹn worker.', 'trans' ),
+			'schedule_failed'     => __( 'Không hẹn được WP-Cron. Job vẫn trong hàng đợi; dùng WP-CLI nếu có.', 'trans' ),
+			'not_retryable'       => __( 'Job này không thể thử lại thủ công.', 'trans' ),
 		);
 		$text = $messages[ $code ] ?? ( '' !== $code ? self::failure_label( $code ) : '' );
 		if ( '' === $text ) {
 			return;
 		}
 
-		$is_error  = ! in_array( $code, array( 'queued', 'in_progress', 'linked', 'proposal_ready', 'applied', 'rejected', 'proposal_pending' ), true );
+		$is_error  = ! in_array( $code, array( 'queued', 'queued_no_schedule', 'in_progress', 'linked', 'draft_created', 'proposal_created', 'proposal_ready', 'applied', 'rejected', 'proposal_pending', 'group_queued', 'retried', 'rescheduled', 'already_scheduled' ), true );
 		$target_id = isset( $_GET['trans_target'] ) ? absint( wp_unslash( $_GET['trans_target'] ) ) : 0;
+		$job_id    = isset( $_GET['trans_job'] ) ? absint( wp_unslash( $_GET['trans_job'] ) ) : 0;
 		echo '<div class="notice ' . ( $is_error ? 'notice-error' : 'notice-info' ) . ' is-dismissible"><p>' . esc_html( $text );
+		if ( $job_id > 0 ) {
+			$queue_url = add_query_arg(
+				array(
+					'page'   => QueueAdmin::PAGE,
+					'job_id' => $job_id,
+				),
+				admin_url( 'admin.php' )
+			);
+			echo ' <a href="' . esc_url( $queue_url ) . '">' . esc_html(
+				sprintf(
+					/* translators: %d: job id. */
+					__( 'Xem job #%d', 'trans' ),
+					$job_id
+				)
+			) . '</a>';
+		}
 		if ( $target_id > 0 && current_user_can( 'edit_post', $target_id ) ) {
 			$link = get_edit_post_link( $target_id, 'raw' );
 			if ( is_string( $link ) && '' !== $link ) {

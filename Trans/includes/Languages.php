@@ -3,6 +3,8 @@
  * Ngôn ngữ nguồn và đích. Polylang là implementation trên site thật.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

@@ -2,6 +2,9 @@
 /**
  * Fixture Agnes: dịch caption có apostrophe qua API thật (không FakeProvider).
  * Không đụng #568.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

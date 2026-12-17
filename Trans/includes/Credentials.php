@@ -3,6 +3,8 @@
  * API key. Ưu tiên cấu hình máy chủ, không autoload key lưu trong admin.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

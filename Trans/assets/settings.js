@@ -1,3 +1,8 @@
+/**
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
+ */
+
 (function () {
 	var saveForm = document.getElementById('trans-settings-form');
 	if (!saveForm) {
@@ -163,7 +168,6 @@
 					}
 					showMessage('trans-connection-title', data.title || '');
 					showMessage('trans-connection-detail', data.detail || '');
-					showMessage('trans-connection-tokens', data.tokens || '');
 				}
 				if (form.id === 'trans-delete-key') {
 					showMessage('trans-key-status', data.status || '');

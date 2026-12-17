@@ -3,6 +3,8 @@
  * Ghi thuộc tính / thân [caption] tương thích shortcode_parse_atts của WordPress.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

@@ -3,6 +3,8 @@
  * Dispatcher M4.2 — enqueue item → job, sync counters, cancel.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -85,7 +87,7 @@ final class BatchDispatch {
 			return array(
 				'ok'      => false,
 				'code'    => 'live_locked',
-				'message' => __( 'Chỉ Start FakeProvider trong M4.2. Live cần reservation ngân sách.', 'trans' ),
+				'message' => __( 'Chỉ Start FakeProvider. Bulk live chờ nghiệm thu cấu hình provider.', 'trans' ),
 			);
 		}
 

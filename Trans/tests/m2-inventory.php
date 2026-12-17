@@ -1,6 +1,9 @@
 <?php
 /**
  * Kiểm kê shortcode Flatsome, UX Block và Rank Math trên staging.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

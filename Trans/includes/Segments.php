@@ -3,6 +3,8 @@
  * Tách đoạn Classic Editor và giữ placeholder cho markup.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -46,6 +48,8 @@ final class Segments {
 				$restored = CaptionShortcode::format_assignment( $restored );
 			} elseif ( 'caption_body' === $context ) {
 				$restored = CaptionShortcode::format_body( $restored );
+			} elseif ( 'img_alt' === $context ) {
+				$restored = ImageAlt::escape_attr( $restored, '"' );
 			}
 			$plan['segments'][ $index ]['replacement'] = $restored;
 		}
@@ -185,7 +189,22 @@ final class Segments {
 						'value' => $piece['gap'],
 					);
 				}
-				$local       = self::localize( $piece['text'], $holders );
+				// Tách khoảng trắng đầu/cuối khỏi segment (giống ClassicHtml::translate_text).
+				$lead  = '';
+				$core  = $piece['text'];
+				$trail = '';
+				if ( 1 === preg_match( '/^(\s*)(\S(?:.*\S)?)(\s*)$/s', $piece['text'], $wm ) ) {
+					$lead  = $wm[1];
+					$core  = $wm[2];
+					$trail = $wm[3];
+				}
+				if ( '' !== $lead ) {
+					$parts[] = array(
+						'type'  => 'raw',
+						'value' => $lead,
+					);
+				}
+				$local       = self::localize( $core, $holders );
 				$id          = $field . '-' . $sequence;
 				$segments[]  = array(
 					'id'           => $id,
@@ -199,6 +218,12 @@ final class Segments {
 					'value' => $id,
 				);
 				++$sequence;
+				if ( '' !== $trail ) {
+					$parts[] = array(
+						'type'  => 'raw',
+						'value' => $trail,
+					);
+				}
 			}
 			if ( '' !== $split['trailing'] ) {
 				$parts[] = array(
@@ -261,8 +286,33 @@ final class Segments {
 				}
 				continue;
 			}
-			// Trong [caption]: img/a giữ raw để chữ chú thích thành segment riêng (payload sạch).
-			if ( 'caption' === $block && 1 === preg_match( '/^<\/?(?:img|a)\b/i', $value ) ) {
+			// <img>: tách alt có chữ thành segment; giữ src/srcset/class/size/media ID.
+			if ( 1 === preg_match( '/^<img\b/i', $value ) ) {
+				$flush_segment();
+				foreach ( ImageAlt::split_tag( $value ) as $piece ) {
+					if ( 'raw' === $piece['type'] ) {
+						$raw .= (string) ( $piece['value'] ?? '' );
+						continue;
+					}
+					$flush_raw();
+					$id         = $field . '-' . $sequence;
+					$segments[] = array(
+						'id'           => $id,
+						'text'         => (string) ( $piece['text'] ?? '' ),
+						'placeholders' => array(),
+						'role'         => 'body',
+						'context'      => 'img_alt',
+					);
+					$parts[] = array(
+						'type'  => 'segment',
+						'value' => $id,
+					);
+					++$sequence;
+				}
+				continue;
+			}
+			// Trong [caption]: <a> giữ raw để chữ chú thích thành segment riêng.
+			if ( 'caption' === $block && 1 === preg_match( '/^<\/?a\b/i', $value ) ) {
 				$flush_segment();
 				$raw .= $value;
 				continue;

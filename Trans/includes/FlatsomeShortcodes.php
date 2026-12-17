@@ -3,6 +3,8 @@
  * Shortcode Flatsome: dịch chữ hiển thị, giữ layout và cảnh báo phần lạ.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -123,6 +125,10 @@ final class FlatsomeShortcodes {
 			if ( 1 === preg_match( '/^\[\/(?:caption|wp_caption)\]/i', $value ) ) {
 				$in_caption = false;
 				$output    .= $value;
+				continue;
+			}
+			if ( 1 === preg_match( '/^<img\b/i', $value ) ) {
+				$output .= ImageAlt::translate_tag( $value, $translate );
 				continue;
 			}
 			$output .= $value;

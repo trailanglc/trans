@@ -3,6 +3,8 @@
  * Bảng target/job và claim có thời hạn.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -26,6 +28,10 @@ final class Jobs {
 	public const STALE     = 'stale';
 	public const CONFLICT  = 'conflict';
 	public const RECONCILE = 'reconcile';
+
+	/** Loại yêu cầu lúc enqueue — không suy từ target_id sau khi job xong. */
+	public const KIND_TRANSLATE = 'translate';
+	public const KIND_PROPOSE   = 'propose';
 
 	public static function now(): string {
 		return gmdate( 'Y-m-d H:i:s' );
@@ -163,17 +169,68 @@ final class Jobs {
 		return is_array( $row ) ? $row : null;
 	}
 
+	/** Reserve an execution directly in RUNNING. A concurrent queue consumer never sees it pending. */
+	public static function start_direct( int $target_id, string $hash, string $fingerprint, int $user_id, string $kind ): ?array {
+		global $wpdb;
+		$now   = self::now();
+		$token = self::token();
+		$prior = self::job_for_snapshot( $target_id, $hash );
+		$data  = array(
+			'status'               => self::RUNNING,
+			'claim_token'          => $token,
+			'lease_until'          => gmdate( 'Y-m-d H:i:s', time() + self::lease_seconds() ),
+			'available_at'         => $now,
+			'updated_at'           => $now,
+			'provider_fingerprint' => $fingerprint,
+			'requested_by'         => $user_id,
+			'request_kind'         => $kind,
+			'attempts'             => (int) ( $prior['attempts'] ?? 0 ) + 1,
+		);
+		if ( $prior ) {
+			if ( ! empty( $prior['batch_id'] ) || ! in_array( $prior['status'], array( self::FAILED, self::STALE, self::COMPLETED ), true ) ) {
+				return null;
+			}
+			$id = (int) $prior['id'];
+			$data['error_message'] = null;
+			$data['result_code']   = null;
+			$where = array( 'id' => $id, 'status' => $prior['status'], 'attempts' => $prior['attempts'] );
+			if ( 1 !== $wpdb->update( Schema::jobs_table(), $data, $where ) ) {
+				return null;
+			}
+		} else {
+			$data['target_row_id']  = $target_id;
+			$data['source_hash']    = $hash;
+			$data['policy_version'] = TRANS_POLICY_VERSION;
+			$data['created_at']     = $now;
+			if ( ! $wpdb->insert( Schema::jobs_table(), $data ) ) {
+				return null;
+			}
+			$id = (int) $wpdb->insert_id;
+		}
+		$job = self::job( $id );
+		return $job && hash_equals( $token, (string) $job['claim_token'] ) ? $job : null;
+	}
+
 	/**
+	 * @param array{requested_by?: int, group_id?: int, request_kind?: string} $meta
 	 * @return array<string, mixed>|null
 	 */
-	public static function queue( int $target_row_id, string $source_hash, string $fingerprint = '', bool $reopen_terminal = false ): ?array {
-		$batch_id = BatchDispatch::active_batch_id();
+	public static function queue( int $target_row_id, string $source_hash, string $fingerprint = '', bool $reopen_terminal = false, array $meta = array() ): ?array {
+		$batch_id     = BatchDispatch::active_batch_id();
+		$requested_by = isset( $meta['requested_by'] ) ? (int) $meta['requested_by'] : 0;
+		if ( $requested_by <= 0 ) {
+			$actor = BatchDispatch::actor_user_id();
+			$requested_by = null !== $actor ? $actor : 0;
+		}
+		$group_id     = isset( $meta['group_id'] ) ? (int) $meta['group_id'] : 0;
+		$request_kind = self::normalize_request_kind( (string) ( $meta['request_kind'] ?? '' ), $reopen_terminal );
+
 		$existing = self::job_for_snapshot( $target_row_id, $source_hash );
 		if ( null !== $existing ) {
 			$status = (string) $existing['status'];
 			$terminal = array( self::FAILED, self::COMPLETED, self::STALE, self::CONFLICT, self::RECONCILE );
 			if ( self::FAILED === $status || ( $reopen_terminal && in_array( $status, $terminal, true ) ) ) {
-				self::reopen( (int) $existing['id'], $fingerprint );
+				self::reopen( (int) $existing['id'], $fingerprint, $requested_by, $group_id, $request_kind );
 				if ( null !== $batch_id ) {
 					self::attach_batch( (int) $existing['id'], $batch_id );
 				}
@@ -198,10 +255,19 @@ final class Jobs {
 			'attempts'              => 0,
 			'available_at'          => $now,
 			'provider_fingerprint'  => $fingerprint,
+			'request_kind'          => $request_kind,
 			'created_at'            => $now,
 			'updated_at'            => $now,
 		);
-		$fmt = array( '%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s' );
+		$fmt = array( '%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s' );
+		if ( $requested_by > 0 ) {
+			$data['requested_by'] = $requested_by;
+			$fmt[]                = '%d';
+		}
+		if ( $group_id > 0 ) {
+			$data['group_id'] = $group_id;
+			$fmt[]            = '%d';
+		}
 		if ( null !== $batch_id ) {
 			$data['batch_id'] = $batch_id;
 			$fmt[]            = '%d';
@@ -240,50 +306,92 @@ final class Jobs {
 	}
 
 	/**
+	 * Có ít nhất một job thỏa điều kiện claim (pending/retry đến lượt hoặc running hết lease).
+	 */
+	public static function has_claimable_now(): bool {
+		return null !== self::peek_claimable_id();
+	}
+
+	/** Earliest eligible job, including recovery after a crashed process. */
+	public static function next_claimable_at(): ?string {
+		global $wpdb;
+		$table   = Schema::jobs_table();
+		$batches = Schema::batches_table();
+		// claim_id uses lease_until < now, hence the extra second.
+		$at = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT MIN(CASE WHEN j.status = %s
+					THEN GREATEST(j.available_at, DATE_ADD(j.lease_until, INTERVAL 1 SECOND))
+					ELSE j.available_at END)
+				FROM {$table} j LEFT JOIN {$batches} b ON b.id = j.batch_id
+				WHERE (j.status IN (%s, %s) OR (j.status = %s AND j.lease_until IS NOT NULL))
+				AND (j.batch_id IS NULL OR j.batch_id = 0 OR (
+					b.cancel_requested = 0 AND b.pause_requested = 0 AND b.status IN (%s, %s)
+				))",
+				self::RUNNING, self::PENDING, self::RETRY, self::RUNNING,
+				Batch::STATUS_QUEUED, Batch::STATUS_RUNNING
+			)
+		);
+		return is_string( $at ) && '' !== $at ? max( self::now(), $at ) : null;
+	}
+
+	/**
 	 * @return array<string, mixed>|null
 	 */
 	public static function claim(): ?array {
-		global $wpdb;
-
-		$table   = Schema::jobs_table();
-		$batches = Schema::batches_table();
 		for ( $attempt = 0; $attempt < 5; $attempt++ ) {
-			$now = self::now();
-			// Bỏ qua job Bulk khi batch pause/cancel — worker thường không claim nhầm.
-			$id  = $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT j.id FROM {$table} j
-					LEFT JOIN {$batches} b ON b.id = j.batch_id
-					WHERE j.available_at <= %s
-					AND (j.status IN (%s, %s) OR (j.status = %s AND j.lease_until IS NOT NULL AND j.lease_until < %s))
-					AND (
-						j.batch_id IS NULL OR j.batch_id = 0
-						OR (
-							b.cancel_requested = 0 AND b.pause_requested = 0
-							AND b.status IN (%s, %s)
-						)
-					)
-					ORDER BY j.id ASC LIMIT 1",
-					$now,
-					self::PENDING,
-					self::RETRY,
-					self::RUNNING,
-					$now,
-					Batch::STATUS_QUEUED,
-					Batch::STATUS_RUNNING
-				)
-			);
-			if ( ! $id ) {
+			$id = self::peek_claimable_id();
+			if ( null === $id ) {
 				return null;
 			}
 
-			$row = self::claim_id( (int) $id );
+			$row = self::claim_id( $id );
 			if ( null !== $row ) {
 				return $row;
 			}
 		}
 
 		return null;
+	}
+
+	/**
+	 * ID job claimable sớm nhất (không đổi trạng thái).
+	 */
+	private static function peek_claimable_id(): ?int {
+		global $wpdb;
+
+		$table   = Schema::jobs_table();
+		$batches = Schema::batches_table();
+		$now     = self::now();
+		// Bỏ qua job Bulk khi batch pause/cancel — worker thường không claim nhầm.
+		$id      = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT j.id FROM {$table} j
+				LEFT JOIN {$batches} b ON b.id = j.batch_id
+				WHERE j.available_at <= %s
+				AND (j.status IN (%s, %s) OR (j.status = %s AND j.lease_until IS NOT NULL AND j.lease_until < %s))
+				AND (
+					j.batch_id IS NULL OR j.batch_id = 0
+					OR (
+						b.cancel_requested = 0 AND b.pause_requested = 0
+						AND b.status IN (%s, %s)
+					)
+				)
+				ORDER BY j.id ASC LIMIT 1",
+				$now,
+				self::PENDING,
+				self::RETRY,
+				self::RUNNING,
+				$now,
+				Batch::STATUS_QUEUED,
+				Batch::STATUS_RUNNING
+			)
+		);
+		if ( null === $id || '' === (string) $id ) {
+			return null;
+		}
+
+		return (int) $id;
 	}
 
 	/**
@@ -359,6 +467,22 @@ final class Jobs {
 		}
 
 		return null;
+	}
+
+	public static function renew_claim( int $id, string $token ): bool {
+		global $wpdb;
+		$table = Schema::jobs_table();
+		$lease = gmdate( 'Y-m-d H:i:s', time() + self::lease_seconds() );
+		$updated = $wpdb->query( $wpdb->prepare(
+			"UPDATE {$table} SET lease_until = %s WHERE id = %d AND status = %s AND claim_token = %s AND lease_until < %s",
+			$lease, $id, self::RUNNING, $token, $lease
+		) );
+		if ( 0 !== $updated ) {
+			return 1 === $updated;
+		}
+		// Multiple calls during the same second can leave the timestamp unchanged.
+		$row = self::job( $id );
+		return $row && self::RUNNING === $row['status'] && hash_equals( $token, (string) $row['claim_token'] );
 	}
 
 	public static function set_run_token( array $job, string $token ): bool {
@@ -535,19 +659,192 @@ final class Jobs {
 		$wpdb->delete( Schema::targets_table(), array( 'source_id' => $source_id ), array( '%d' ) );
 	}
 
-	private static function reopen( int $job_id, string $fingerprint = '' ): void {
+	private static function reopen( int $job_id, string $fingerprint = '', int $requested_by = 0, int $group_id = 0, string $request_kind = self::KIND_TRANSLATE ): void {
 		global $wpdb;
 
+		$request_kind = self::normalize_request_kind( $request_kind, self::KIND_PROPOSE === $request_kind );
+		$set          = 'status = %s, provider_fingerprint = %s, result_code = NULL, error_message = NULL, claim_token = NULL, lease_until = NULL, available_at = %s, updated_at = %s, request_kind = %s';
+		$args         = array(
+			self::PENDING,
+			$fingerprint,
+			self::now(),
+			self::now(),
+			$request_kind,
+		);
+		if ( $requested_by > 0 ) {
+			$set   .= ', requested_by = %d';
+			$args[] = $requested_by;
+		}
+		if ( $group_id > 0 ) {
+			$set   .= ', group_id = %d';
+			$args[] = $group_id;
+		}
+		$args[] = $job_id;
+		$args[] = self::RUNNING;
 		$wpdb->query(
 			$wpdb->prepare(
-				'UPDATE ' . Schema::jobs_table() . ' SET status = %s, provider_fingerprint = %s, result_code = NULL, error_message = NULL, claim_token = NULL, lease_until = NULL, available_at = %s, updated_at = %s WHERE id = %d',
-				self::PENDING,
-				$fingerprint,
-				self::now(),
-				self::now(),
-				$job_id
+				'UPDATE ' . Schema::jobs_table() . " SET {$set} WHERE id = %d AND status <> %s",
+				...$args
 			)
 		);
+	}
+
+	public static function normalize_request_kind( string $kind, bool $propose_hint = false ): string {
+		$kind = sanitize_key( $kind );
+		if ( self::KIND_PROPOSE === $kind || self::KIND_TRANSLATE === $kind ) {
+			return $kind;
+		}
+
+		return $propose_hint ? self::KIND_PROPOSE : self::KIND_TRANSLATE;
+	}
+
+	/**
+	 * Loại yêu cầu đã ghi lúc enqueue. Job cũ thiếu cột: chỉ suy từ result_code / proposal, không từ target_id.
+	 *
+	 * @param array<string, mixed> $job
+	 */
+	public static function request_kind_of( array $job, bool $has_proposal_row = false ): string {
+		$raw = sanitize_key( (string) ( $job['request_kind'] ?? '' ) );
+		if ( self::KIND_PROPOSE === $raw || self::KIND_TRANSLATE === $raw ) {
+			return $raw;
+		}
+		$code = (string) ( $job['result_code'] ?? '' );
+		if ( 'draft_created' === $code ) {
+			return self::KIND_TRANSLATE;
+		}
+		if ( in_array( $code, array( 'proposal_created', 'proposal_failed' ), true ) || $has_proposal_row ) {
+			return self::KIND_PROPOSE;
+		}
+
+		return self::KIND_TRANSLATE;
+	}
+
+	/**
+	 * @param array{status?: string, group_id?: int, page?: int, per_page?: int} $args
+	 * @return array{rows: list<array<string, mixed>>, total: int, page: int, per_page: int}
+	 */
+	public static function list_jobs( array $args = array() ): array {
+		global $wpdb;
+
+		$page     = max( 1, (int) ( $args['page'] ?? 1 ) );
+		$per_page = max( 1, min( 100, (int) ( $args['per_page'] ?? 20 ) ) );
+		$offset   = ( $page - 1 ) * $per_page;
+		$status   = isset( $args['status'] ) ? sanitize_key( (string) $args['status'] ) : '';
+		$group_id = isset( $args['group_id'] ) ? (int) $args['group_id'] : 0;
+
+		$where  = array( '1=1' );
+		$params = array();
+		if ( 'waiting' === $status ) {
+			$where[]  = 'j.status IN (%s, %s) AND j.available_at <= %s';
+			$params[] = self::PENDING;
+			$params[] = self::RETRY;
+			$params[] = self::now();
+		} elseif ( 'retry_scheduled' === $status ) {
+			$where[]  = 'j.status = %s AND j.available_at > %s';
+			$params[] = self::RETRY;
+			$params[] = self::now();
+		} elseif ( 'running' === $status ) {
+			$where[]  = 'j.status = %s';
+			$params[] = self::RUNNING;
+		} elseif ( 'success' === $status ) {
+			$where[]  = 'j.status = %s';
+			$params[] = self::COMPLETED;
+		} elseif ( 'failed' === $status ) {
+			$where[]  = 'j.status IN (%s, %s, %s, %s)';
+			$params[] = self::FAILED;
+			$params[] = self::STALE;
+			$params[] = self::CONFLICT;
+			$params[] = self::RECONCILE;
+		} elseif ( '' !== $status ) {
+			$where[]  = 'j.status = %s';
+			$params[] = $status;
+		}
+		if ( $group_id > 0 ) {
+			$where[]  = 'j.group_id = %d';
+			$params[] = $group_id;
+		}
+
+		$where[] = "p.post_status <> 'trash'";
+		$where_sql = implode( ' AND ', $where );
+		// Chỉ hiện job còn nguồn (đã xóa cứng / không còn trong posts → ẩn).
+		$from_sql  = Schema::jobs_table() . ' j INNER JOIN ' . Schema::targets_table()
+			. ' t ON t.id = j.target_row_id INNER JOIN ' . $wpdb->posts . ' p ON p.ID = t.source_id';
+		$count_sql = "SELECT COUNT(*) FROM {$from_sql} WHERE {$where_sql}";
+		$count_raw = array() === $params
+			? $wpdb->get_var( $count_sql )
+			: $wpdb->get_var( $wpdb->prepare( $count_sql, ...$params ) );
+		$query_ok  = true;
+		$total     = 0;
+		if ( null === $count_raw && '' !== (string) $wpdb->last_error ) {
+			$query_ok = false;
+			$total    = -1;
+		} else {
+			$total = (int) $count_raw;
+		}
+
+		$list_sql = "SELECT j.*, t.source_id, t.object_type, t.target_id FROM {$from_sql} WHERE {$where_sql}"
+			. ' ORDER BY j.id DESC LIMIT %d OFFSET %d';
+		$list_params = array_merge( $params, array( $per_page, $offset ) );
+		$rows        = $query_ok
+			? $wpdb->get_results( $wpdb->prepare( $list_sql, ...$list_params ), ARRAY_A )
+			: array();
+		if ( ! is_array( $rows ) ) {
+			$rows = array();
+			if ( '' !== (string) $wpdb->last_error ) {
+				$query_ok = false;
+				$total    = -1;
+			}
+		}
+
+		return array(
+			'rows'      => $rows,
+			'total'     => $total,
+			'page'      => $page,
+			'per_page'  => $per_page,
+			'query_ok'  => $query_ok,
+			'db_error'  => $query_ok ? '' : Queue::classify_db_error( (string) $wpdb->last_error ),
+		);
+	}
+
+	public static function is_manual_retryable( array $job ): bool {
+		return in_array(
+			(string) ( $job['status'] ?? '' ),
+			array( self::FAILED, self::STALE, self::CONFLICT, self::RECONCILE ),
+			true
+		);
+	}
+
+	/**
+	 * Job đang chờ (pending/retry) có thể hủy trước khi worker claim.
+	 */
+	public static function is_cancellable( array $job ): bool {
+		return in_array( (string) ( $job['status'] ?? '' ), array( self::PENDING, self::RETRY ), true );
+	}
+
+	/**
+	 * Hủy job chờ — không đụng job đang running.
+	 */
+	public static function cancel_waiting( int $job_id ): bool {
+		if ( $job_id <= 0 ) {
+			return false;
+		}
+		global $wpdb;
+
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				'UPDATE ' . Schema::jobs_table() . ' SET status = %s, result_code = %s, error_message = %s, claim_token = NULL, lease_until = NULL, updated_at = %s'
+				. ' WHERE id = %d AND status IN (%s, %s)',
+				self::FAILED,
+				'cancelled',
+				self::clip( __( 'Đã hủy bởi người dùng trước khi worker chạy.', 'trans' ) ),
+				self::now(),
+				$job_id,
+				self::PENDING,
+				self::RETRY
+			)
+		);
+
+		return 1 === (int) $updated;
 	}
 
 	private static function clip( string $error ): string {

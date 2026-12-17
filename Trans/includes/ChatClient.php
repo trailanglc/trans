@@ -3,6 +3,8 @@
  * Client Chat Completions tương thích OpenAI.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -301,6 +303,9 @@ final class ChatClient {
 		$requests = 0;
 
 		for ( $attempt = 1; $attempt <= self::ATTEMPTS; $attempt++ ) {
+			if ( ! Worker::renew_claims() ) {
+				return self::transport_failure( 'lost_claim', __( 'Tác vụ đã mất quyền xử lý.', 'trans' ) ) + array( 'requests' => $requests );
+			}
 			// Gate + reservation trước mỗi attempt (kể cả retry). Không mở transaction qua HTTP.
 			$gate = BatchBudget::before_http( $payload );
 			if ( ! $gate['ok'] ) {
@@ -329,7 +334,7 @@ final class ChatClient {
 					)
 				);
 			} catch ( \Throwable $e ) {
-				$crash = self::transport_failure( 'crash_after_send', __( 'Crash sau khi có thể đã gửi request. Chi phí chưa xác định.', 'trans' ) );
+				$crash = self::transport_failure( 'crash_after_send', __( 'Crash sau khi có thể đã gửi request. Kết quả chưa xác định.', 'trans' ) );
 				$crash['requests'] = $requests;
 				BatchBudget::after_http( $attempt_id, $crash );
 

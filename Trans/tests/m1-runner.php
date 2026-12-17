@@ -3,11 +3,15 @@
  * Kiểm thử M1 trong WordPress. Chạy bằng WP-CLI, rồi xóa fixture.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/_bootstrap-fake.php';
 
 /**
  * Polylang giả trong tiến trình test. Không ghi option ngôn ngữ của site.
@@ -143,7 +147,7 @@ function trans_m1_fixture( string $suffix, string $content, string $excerpt = '�
 
 $html = '<p>Xin chào <strong>bạn</strong></p><img src="https://example.com/a.jpg" alt="ảnh" class="x" /><a href="https://example.com/path?q=1">Xem</a>[caption id="1" align="aligncenter" width="800"]<img src="https://example.com/a.jpg" alt="ảnh" class="x" /> Giữ nguyên[/caption]<figure><figcaption>Chú HTML</figcaption></figure><script>alert(1)</script>';
 $translated = \Trans\ClassicHtml::translate( $html, array( \Trans\FakeProvider::class, 'translate' ) );
-trans_m1_assert( str_contains( $translated, '<img src="https://example.com/a.jpg" alt="ảnh" class="x" />' ), 'giữ thẻ ảnh và thuộc tính' );
+trans_m1_assert( str_contains( $translated, '<img src="https://example.com/a.jpg" alt="EN: ảnh" class="x" />' ), 'dịch alt ảnh, giữ src/class' );
 trans_m1_assert( str_contains( $translated, '[caption id="1" align="aligncenter" width="800"]' ) && str_contains( $translated, '[/caption]' ), 'giữ cấu trúc shortcode caption' );
 trans_m1_assert( str_contains( $translated, 'EN: Giữ nguyên' ), 'dịch chữ thân [caption]' );
 trans_m1_assert( str_contains( $translated, '<figcaption>EN: Chú HTML</figcaption>' ), 'dịch figcaption HTML' );
@@ -315,13 +319,13 @@ trans_m1_assert( is_array( $fake_usage ) && 0 === (int) $fake_usage['http_reques
 trans_m1_assert( $draft instanceof WP_Post && str_starts_with( (string) $draft->post_excerpt, 'EN: ' ), 'excerpt đi qua provider giả lập' );
 trans_m1_assert(
 	$draft instanceof WP_Post
-	&& str_contains( (string) $draft->post_content, '<img src="https://example.com/a.jpg" alt="ảnh" class="x" />' )
+	&& str_contains( (string) $draft->post_content, '<img src="https://example.com/a.jpg" alt="EN: ảnh" class="x" />' )
 	&& str_contains( (string) $draft->post_content, '[caption id="1" align="aligncenter" width="800"]' )
 	&& str_contains( (string) $draft->post_content, 'EN: Giữ nguyên' )
 	&& str_contains( (string) $draft->post_content, '[/caption]' )
 	&& str_contains( (string) $draft->post_content, '<figcaption>EN: Chú HTML</figcaption>' )
 	&& ! str_contains( (string) $draft->post_content, '<!--trans-run:' ),
-	'nháp giữ cấu trúc caption/figcaption, dịch chữ, gỡ dấu phiên'
+	'nháp giữ cấu trúc caption/figcaption, dịch chữ + alt, gỡ dấu phiên'
 );
 trans_m1_assert( $draft_id > 0 && current_user_can( 'edit_post', $draft_id ), 'admin sửa được nháp trong editor' );
 $again_enqueue = \Trans\Enqueue::attempt( $source_id, 1 );

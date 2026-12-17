@@ -3,6 +3,8 @@
  * Worker dùng chung cho cron và WP-CLI.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -24,18 +26,66 @@ final class WorkerInterrupt extends \RuntimeException {
  */
 final class Worker {
 
+	/** @var array<int,string> Active claims include the parent while translating nested blocks. */
+	private static array $claims = array();
+
+	public static function renew_claims(): bool {
+		foreach ( self::$claims as $id => $token ) {
+			if ( ! Jobs::renew_claim( $id, $token ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static bool $direct = false;
+
+	public static function is_direct(): bool {
+		return self::$direct;
+	}
+
+	/** Share the translation pipeline without polling, scheduling or marking a background runner. */
+	public static function execute_direct( array $job ): array {
+		$previous = self::$direct;
+		self::$direct = true;
+		try {
+			return self::process_claimed( $job );
+		} finally {
+			self::$direct = $previous;
+		}
+	}
+
 	/**
 	 * @return list<array{id: int, status: string, code: string}>
 	 */
 	public static function run( int $limit ): array {
+		$budget_jobs = max( 1, min( 20, $limit ) );
+		$budget_sec  = max( 5, min( 120, (int) apply_filters( 'trans_worker_time_budget', 25 ) ) );
+
+		return self::run_with_budget( $budget_jobs, $budget_sec );
+	}
+
+	/**
+	 * @return list<array{id: int, status: string, code: string}>
+	 */
+	public static function run_with_budget( int $limit, int $seconds ): array {
 		Schema::migrate();
-		$limit   = max( 1, min( 20, $limit ) );
-		$results = array();
+		$limit     = max( 1, min( 20, $limit ) );
+		$deadline  = time() + max( 5, $seconds );
+		$results   = array();
+		Queue::mark_runner( Queue::detect_runner_source() );
 
 		for ( $index = 0; $index < $limit; $index++ ) {
+			if ( time() >= $deadline || Queue::paused() ) {
+				break;
+			}
 			$job = Jobs::claim();
 			if ( null === $job ) {
 				break;
+			}
+			// wp-cron removes single events before executing them. Arm recovery before HTTP.
+			if ( wp_doing_cron() && ! wp_next_scheduled( Queue::CRON_HOOK ) ) {
+				wp_schedule_single_event( time() + Jobs::lease_seconds() + 1, Queue::CRON_HOOK );
 			}
 			try {
 				$results[] = self::process_claimed( $job );
@@ -48,6 +98,8 @@ final class Worker {
 				);
 			}
 		}
+
+		Queue::schedule_if_needed();
 
 		return $results;
 	}
@@ -67,10 +119,15 @@ final class Worker {
 		if ( null === $job ) {
 			return null;
 		}
+		Queue::mark_runner( Queue::detect_runner_source() );
 		try {
-			return self::process_claimed( $job );
+			$done = self::process_claimed( $job );
+			Queue::schedule_if_needed();
+
+			return $done;
 		} catch ( WorkerInterrupt $interrupt ) {
 			BatchExecution::end();
+			Queue::schedule_if_needed();
 
 			return array(
 				'id'     => (int) $job['id'],
@@ -85,6 +142,16 @@ final class Worker {
 	 * @return array{id: int, status: string, code: string}
 	 */
 	private static function process_claimed( array $job ): array {
+		$requester = (int) ( $job['requested_by'] ?? 0 );
+		$batch_id  = (int) ( $job['batch_id'] ?? 0 );
+		$pushed    = false;
+		$prev_user = get_current_user_id();
+		if ( $requester > 0 ) {
+			BatchDispatch::push_context( $batch_id, $requester );
+			$pushed = true;
+			wp_set_current_user( $requester );
+		}
+
 		$gate = BatchExecution::begin( $job );
 		if ( ! $gate['ok'] ) {
 			$code = $gate['code'];
@@ -100,26 +167,94 @@ final class Worker {
 			}
 			BatchDispatch::sync_item_from_job( (int) $job['id'] );
 			BatchExecution::end();
+			self::restore_actor( $pushed, $prev_user );
+			self::sync_group( $job );
 
 			return $done;
 		}
 		try {
-			$done = self::process( $job );
+			if ( $requester > 0 && ! self::requester_may_run( $job, $requester ) ) {
+				self::stop( $job, Jobs::FAILED, 'forbidden', __( 'Người yêu cầu không còn quyền trên nguồn/đích.', 'trans' ) );
+				$done = self::done( $job, Jobs::FAILED, 'forbidden' );
+			} else {
+				$id = (int) $job['id'];
+				self::$claims[ $id ] = (string) $job['claim_token'];
+				try {
+					$done = self::process( $job );
+				} finally {
+					unset( self::$claims[ $id ] );
+				}
+			}
 			BatchDispatch::sync_item_from_job( (int) $job['id'] );
-			$batch_id = (int) ( $job['batch_id'] ?? 0 );
 			if ( $batch_id > 0 ) {
 				BatchDispatch::sync_counters( $batch_id );
 				BatchDispatch::maybe_complete_public( $batch_id );
 			}
+			self::sync_group( $job );
 
 			return $done;
 		} finally {
 			BatchExecution::end();
+			self::restore_actor( $pushed, $prev_user );
 		}
 	}
 
 	public static function cron(): void {
-		self::run( 1 );
+		$jobs = max( 1, min( 10, (int) apply_filters( 'trans_cron_job_limit', 3 ) ) );
+		$results = self::run_with_budget( $jobs, (int) apply_filters( 'trans_worker_time_budget', 25 ) );
+		if ( $results && wp_doing_cron() && Jobs::has_claimable_now() && apply_filters( 'trans_schedule_queue', true ) ) {
+			// Core releases doing_cron after the hook. Hand off only after this pass made progress.
+			add_action( 'shutdown', array( self::class, 'continue_cron' ), 99 );
+		}
+	}
+
+	public static function continue_cron(): void {
+		if ( Queue::paused() || ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) || get_transient( 'doing_cron' ) || ! Jobs::has_claimable_now() ) {
+			return;
+		}
+		$url = site_url( 'wp-cron.php' );
+		if ( 80 === (int) ( $_SERVER['SERVER_PORT'] ?? 0 ) ) {
+			$url = Queue::filter_cron_request_loopback( array( 'url' => $url ) )['url'];
+		}
+		wp_remote_post( $url, array( 'blocking' => false, 'timeout' => 0.5, 'redirection' => 0 ) );
+	}
+
+	/**
+	 * @param array<string, mixed> $job
+	 */
+	private static function requester_may_run( array $job, int $user_id ): bool {
+		$target = Jobs::target( (int) $job['target_row_id'] );
+		if ( ! is_array( $target ) ) {
+			return false;
+		}
+		$source_id = (int) $target['source_id'];
+		if ( $source_id <= 0 || ! user_can( $user_id, 'edit_post', $source_id ) ) {
+			return false;
+		}
+		$map    = Languages::resolve();
+		$linked = $map->translation( $source_id, SiteStatus::TARGET_SLUG );
+		if ( null !== $linked && get_post( $linked ) && ! user_can( $user_id, 'edit_post', $linked ) ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	private static function restore_actor( bool $pushed, int $prev_user ): void {
+		if ( $pushed ) {
+			BatchDispatch::pop_context();
+			wp_set_current_user( $prev_user );
+		}
+	}
+
+	/**
+	 * @param array<string, mixed> $job
+	 */
+	private static function sync_group( array $job ): void {
+		$group_id = (int) ( $job['group_id'] ?? 0 );
+		if ( $group_id > 0 ) {
+			QueueGroups::sync_counters( $group_id );
+		}
 	}
 
 	/**
@@ -182,56 +317,43 @@ final class Worker {
 				return self::done( $job, Jobs::CONFLICT, 'mapping_exists' );
 			}
 
-			$translated = null;
-			if ( ! FakeProvider::enabled() ) {
-				$stored = (string) ( $job['provider_fingerprint'] ?? '' );
-				$current = Credentials::job_fingerprint();
-				if ( '' === $stored || strlen( $stored ) !== strlen( $current ) || ! hash_equals( $stored, $current ) ) {
-					self::stop( $job, Jobs::FAILED, 'provider_changed', __( 'Cấu hình provider hoặc glossary đã đổi khi job đang chờ. Hãy xếp lại job để dùng cấu hình mới.', 'trans' ) );
-					return self::done( $job, Jobs::FAILED, 'provider_changed' );
-				}
-				$block = Credentials::sending_block();
-				if ( null !== $block ) {
-					self::stop( $job, Jobs::FAILED, $block['code'], $block['message'] );
-					return self::done( $job, Jobs::FAILED, $block['code'] );
-				}
-				$translated = Translator::translate_post( $source );
-				Jobs::remember_report( $job, (int) $translated['segments'], (int) $translated['cache_hits'], (int) $translated['http_requests'] );
-				if ( ! $translated['ok'] ) {
-					self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
-					return self::done( $job, Jobs::FAILED, $translated['code'] );
-				}
-			} else {
-				Jobs::remember_report( $job, 0, 0, 0 );
+			$translated = self::translate_for_job( $job, $source );
+			Jobs::remember_report( $job, (int) $translated['segments'], (int) $translated['cache_hits'], (int) $translated['http_requests'] );
+			if ( ! $translated['ok'] ) {
+				self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
+				return self::done( $job, Jobs::FAILED, $translated['code'] );
 			}
 
+			if ( ! self::renew_claims() ) {
+				return self::done( $job, Jobs::RUNNING, 'lost_claim' );
+			}
 			$draft_id = self::insert_draft( $source, $token, $translated );
 			if ( $draft_id <= 0 ) {
 				self::stop( $job, Jobs::FAILED, 'insert_failed', __( 'Không tạo được bản nháp.', 'trans' ) );
 				return self::done( $job, Jobs::FAILED, 'insert_failed' );
 			}
+			self::store_attachment_alts( $source, $draft_id, $translated );
 
 			// Rank Math: biên tập tay — không dịch/ghi SEO trong luồng dịch lẻ.
-			$prompt     = is_array( $translated ) ? (int) $translated['prompt_tokens'] : 0;
-			$completion = is_array( $translated ) ? (int) $translated['completion_tokens'] : 0;
-			$segments   = is_array( $translated ) ? (int) $translated['segments'] : 0;
-			$hits       = is_array( $translated ) ? (int) $translated['cache_hits'] : 0;
-			$requests   = is_array( $translated ) ? (int) $translated['http_requests'] : 0;
+			$prompt     = (int) $translated['prompt_tokens'];
+			$completion = (int) $translated['completion_tokens'];
+			$segments   = (int) $translated['segments'];
+			$hits       = (int) $translated['cache_hits'];
+			$requests   = (int) $translated['http_requests'];
 			Jobs::remember_report( $job, $segments, $hits, $requests );
 
-			$translated_warnings = is_array( $translated )
-				? ( is_array( $translated['warnings'] ?? null ) ? $translated['warnings'] : array() )
-				: FlatsomeShortcodes::warnings();
+			$translated_warnings = is_array( $translated['warnings'] ?? null ) ? $translated['warnings'] : array();
 			update_post_meta(
 				$draft_id,
 				'_trans_usage',
 				array(
 					'prompt_tokens'     => $prompt,
 					'completion_tokens' => $completion,
-					'model'             => FakeProvider::enabled() ? '' : Settings::stored_values()['model'],
+					'model'             => Translator::MODE_FAKE === (string) ( $translated['mode'] ?? '' ) ? '' : Settings::stored_values()['model'],
 					'segments'          => $segments,
 					'cache_hits'        => $hits,
 					'http_requests'     => $requests,
+					'mode'              => (string) ( $translated['mode'] ?? '' ),
 				)
 			);
 			// Glossary vs shortcode lạ — Relations bổ sung cảnh báo UX Block vào meta cấu trúc.
@@ -239,6 +361,27 @@ final class Worker {
 			Relations::apply_after_draft( $source, $draft_id, $token );
 			Jobs::remember_draft( (int) $target['id'], $draft_id );
 		} else {
+			// Nháp dở / resume: kiểm tra lại chất lượng trước khi liên kết.
+			$mode  = FakeProvider::job_is_fake( $job ) ? Translator::MODE_FAKE : Translator::MODE_LIVE;
+			$draft = get_post( $draft_id );
+			if ( ! $draft instanceof \WP_Post ) {
+				self::stop( $job, Jobs::FAILED, 'missing_draft', __( 'Không còn bản nháp để tiếp tục.', 'trans' ) );
+				return self::done( $job, Jobs::FAILED, 'missing_draft' );
+			}
+			if ( Translator::MODE_FAKE === $mode && ! FakeProvider::enabled() ) {
+				self::stop(
+					$job,
+					Jobs::FAILED,
+					'fake_provider_blocked',
+					__( 'Nháp FakeProvider nhưng worker vận hành không cho phép FakeProvider. Giữ nháp, không liên kết.', 'trans' )
+				);
+				return self::done( $job, Jobs::FAILED, 'fake_provider_blocked' );
+			}
+			$gate = TranslationQuality::check_draft_pair( $source, $draft, $mode );
+			if ( ! $gate['ok'] ) {
+				self::stop( $job, Jobs::FAILED, $gate['code'], $gate['message'] );
+				return self::done( $job, Jobs::FAILED, $gate['code'] );
+			}
 			Jobs::remember_draft( (int) $target['id'], $draft_id );
 		}
 
@@ -322,45 +465,20 @@ final class Worker {
 			)
 		);
 
-		$translated = null;
-		if ( ! FakeProvider::enabled() ) {
-			$stored  = (string) ( $job['provider_fingerprint'] ?? '' );
-			$current = Credentials::job_fingerprint();
-			if ( '' === $stored || strlen( $stored ) !== strlen( $current ) || ! hash_equals( $stored, $current ) ) {
-				self::stop( $job, Jobs::FAILED, 'provider_changed', __( 'Cấu hình provider hoặc glossary đã đổi khi job đang chờ. Hãy xếp lại job để dùng cấu hình mới.', 'trans' ) );
-				return self::done( $job, Jobs::FAILED, 'provider_changed' );
-			}
-			$block = Credentials::sending_block();
-			if ( null !== $block ) {
-				self::stop( $job, Jobs::FAILED, $block['code'], $block['message'] );
-				return self::done( $job, Jobs::FAILED, $block['code'] );
-			}
-			$translated = Translator::translate_post( $source );
-			Jobs::remember_report( $job, (int) $translated['segments'], (int) $translated['cache_hits'], (int) $translated['http_requests'] );
-			if ( ! $translated['ok'] ) {
-				self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
-				return self::done( $job, Jobs::FAILED, $translated['code'] );
-			}
-		} else {
-			Jobs::remember_report( $job, 0, 0, 0 );
-			$translated = array(
-				'title'             => ClassicHtml::translate( (string) $source->post_title, array( FakeProvider::class, 'translate' ) ),
-				'excerpt'           => ClassicHtml::translate( (string) $source->post_excerpt, array( FakeProvider::class, 'translate' ) ),
-				'content'           => ClassicHtml::translate( (string) $source->post_content, array( FakeProvider::class, 'translate' ) ),
-				'prompt_tokens'     => 0,
-				'completion_tokens' => 0,
-				'segments'          => 0,
-				'cache_hits'        => 0,
-				'http_requests'     => 0,
-				'warnings'          => array(),
-			);
+		$translated = self::translate_for_job( $job, $source );
+		Jobs::remember_report( $job, (int) $translated['segments'], (int) $translated['cache_hits'], (int) $translated['http_requests'] );
+		if ( ! $translated['ok'] ) {
+			self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
+			return self::done( $job, Jobs::FAILED, $translated['code'] );
 		}
 
-		$token = (string) $job['run_token'];
+		$token  = (string) $job['run_token'];
 		$fields = array(
-			'title'   => (string) $translated['title'],
-			'excerpt' => (string) $translated['excerpt'],
-			'content' => (string) $translated['content'],
+			'title'           => (string) $translated['title'],
+			'excerpt'         => (string) $translated['excerpt'],
+			'content'         => (string) $translated['content'],
+			'attachment_alts' => is_array( $translated['attachment_alts'] ?? null ) ? $translated['attachment_alts'] : array(),
+			'mode'            => (string) ( $translated['mode'] ?? Translator::MODE_LIVE ),
 		);
 		$remapped = Relations::remap_blocks( $fields['content'], $token );
 		$fields['content'] = $remapped['content'];
@@ -390,6 +508,9 @@ final class Worker {
 			FlatsomeShortcodes::warnings()
 		);
 
+		if ( ! self::renew_claims() ) {
+			return self::done( $job, Jobs::RUNNING, 'lost_claim' );
+		}
 		$created = Proposals::create(
 			(int) $job['id'],
 			(int) $job['target_row_id'],
@@ -416,11 +537,12 @@ final class Worker {
 			array(
 				'prompt_tokens'     => $prompt,
 				'completion_tokens' => $completion,
-				'model'             => FakeProvider::enabled() ? '' : Settings::stored_values()['model'],
+				'model'             => Translator::MODE_FAKE === (string) ( $translated['mode'] ?? '' ) ? '' : Settings::stored_values()['model'],
 				'segments'          => $segments,
 				'cache_hits'        => $hits,
 				'http_requests'     => $requests,
 				'proposal_id'       => (int) $created['id'],
+				'mode'              => (string) ( $translated['mode'] ?? '' ),
 			)
 		);
 		Warnings::store( $target_post_id, $warnings );
@@ -428,6 +550,80 @@ final class Worker {
 		self::stop( $job, Jobs::COMPLETED, 'proposal_created', '' );
 
 		return self::done( $job, Jobs::COMPLETED, 'proposal_created' );
+	}
+
+	/**
+	 * Dịch theo mode gắn trên job — không suy từ env worker.
+	 *
+	 * @param array<string, mixed> $job
+	 * @return array<string, mixed>
+	 */
+	private static function translate_for_job( array $job, \WP_Post $source ): array {
+		if ( FakeProvider::job_is_fake( $job ) ) {
+			if ( ! FakeProvider::enabled() ) {
+				return array(
+					'ok'                => false,
+					'code'              => 'fake_provider_blocked',
+					'message'           => __( 'Job được xếp với FakeProvider nhưng worker vận hành không cho phép FakeProvider. Không ghi nháp.', 'trans' ),
+					'title'             => '',
+					'excerpt'           => '',
+					'content'           => '',
+					'prompt_tokens'     => 0,
+					'completion_tokens' => 0,
+					'segments'          => 0,
+					'cache_hits'        => 0,
+					'http_requests'     => 0,
+					'warnings'          => array(),
+					'attachment_alts'   => array(),
+					'mode'              => '',
+				);
+			}
+
+			return Translator::translate_post( $source, Translator::MODE_FAKE );
+		}
+
+		$stored  = (string) ( $job['provider_fingerprint'] ?? '' );
+		$current = Credentials::job_fingerprint();
+		if ( '' === $stored || strlen( $stored ) !== strlen( $current ) || ! hash_equals( $stored, $current ) ) {
+			return array(
+				'ok'                => false,
+				'code'              => 'provider_changed',
+				'message'           => __( 'Cấu hình provider hoặc glossary đã đổi khi job đang chờ. Hãy xếp lại job để dùng cấu hình mới.', 'trans' ),
+				'title'             => '',
+				'excerpt'           => '',
+				'content'           => '',
+				'prompt_tokens'     => 0,
+				'completion_tokens' => 0,
+				'segments'          => 0,
+				'cache_hits'        => 0,
+				'http_requests'     => 0,
+				'warnings'          => array(),
+				'attachment_alts'   => array(),
+				'mode'              => '',
+			);
+		}
+		$block = Credentials::sending_block();
+		if ( null !== $block ) {
+			return array(
+				'ok'                => false,
+				'code'              => $block['code'],
+				'message'           => $block['message'],
+				'title'             => '',
+				'excerpt'           => '',
+				'content'           => '',
+				'prompt_tokens'     => 0,
+				'completion_tokens' => 0,
+				'segments'          => 0,
+				'cache_hits'        => 0,
+				'http_requests'     => 0,
+				'warnings'          => array(),
+				'attachment_alts'   => array(),
+				'mode'              => '',
+			);
+		}
+
+		// A new proposal must not replay the translation the editor just rejected.
+		return Translator::translate_post( $source, Translator::MODE_LIVE, Jobs::KIND_PROPOSE === Jobs::request_kind_of( $job ) );
 	}
 
 	/**
@@ -449,18 +645,28 @@ final class Worker {
 	}
 
 	/**
-	 * @param array{title: string, excerpt: string, content: string}|null $translated
+	 * Lưu alt EN theo attachment trên bài đích; không sửa Media Library.
+	 *
+	 * @param array<string, mixed> $translated
 	 */
-	private static function insert_draft( \WP_Post $source, string $token, ?array $translated = null ): int {
-		if ( is_array( $translated ) ) {
-			$title   = $translated['title'];
-			$excerpt = $translated['excerpt'];
-			$content = Jobs::marker( $token ) . $translated['content'];
-		} else {
-			$title   = ClassicHtml::translate( (string) $source->post_title, array( FakeProvider::class, 'translate' ) );
-			$excerpt = ClassicHtml::translate( (string) $source->post_excerpt, array( FakeProvider::class, 'translate' ) );
-			$content = Jobs::marker( $token ) . ClassicHtml::translate( (string) $source->post_content, array( FakeProvider::class, 'translate' ) );
+	private static function store_attachment_alts( \WP_Post $source, int $target_id, array $translated ): void {
+		unset( $source );
+		if ( $target_id <= 0 ) {
+			return;
 		}
+		$alts = isset( $translated['attachment_alts'] ) && is_array( $translated['attachment_alts'] )
+			? $translated['attachment_alts']
+			: array();
+		ImageAlt::store_on_post( $target_id, $alts );
+	}
+
+	/**
+	 * @param array{title: string, excerpt: string, content: string} $translated
+	 */
+	private static function insert_draft( \WP_Post $source, string $token, array $translated ): int {
+		$title   = (string) $translated['title'];
+		$excerpt = (string) $translated['excerpt'];
+		$content = Jobs::marker( $token ) . (string) $translated['content'];
 		$created = self::without_kses(
 			static function () use ( $source, $token, $title, $excerpt, $content ) {
 				$post_id = wp_insert_post(

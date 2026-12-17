@@ -3,6 +3,8 @@
  * Dịch node văn bản, giữ nguyên markup Classic Editor.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -33,7 +35,11 @@ final class ClassicHtml {
 		while ( $offset < $length ) {
 			$markup = self::read_markup( $input, $offset );
 			if ( null !== $markup ) {
-				$output .= $markup;
+				if ( 1 === preg_match( '/^<img\b/i', $markup ) ) {
+					$output .= ImageAlt::translate_tag( $markup, $translate );
+				} else {
+					$output .= $markup;
+				}
 				$offset += strlen( $markup );
 				continue;
 			}

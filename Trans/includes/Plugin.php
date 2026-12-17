@@ -3,6 +3,8 @@
  * Bootstrap. Frontend chỉ gắn hook menu/footer theo ngôn ngữ.
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -29,29 +31,40 @@ final class Plugin {
 
 		add_action( 'plugins_loaded', array( Schema::class, 'migrate' ), 20 );
 		add_action( 'plugins_loaded', array( Credentials::class, 'protect_stored' ), 21 );
+		add_filter( 'plugin_action_links_' . plugin_basename( TRANS_FILE ), array( self::class, 'plugin_action_links' ) );
+		add_action( 'admin_menu', array( QueueAdmin::class, 'register_menu' ) );
 		add_action( 'admin_menu', array( Settings::class, 'register_page' ) );
 		add_action( 'admin_menu', array( ThemeChromeAdmin::class, 'register_page' ) );
-		add_action( 'admin_menu', array( BatchAdmin::class, 'register_menu' ) );
 		add_action( 'admin_init', array( Settings::class, 'register' ) );
 		add_action( 'admin_enqueue_scripts', array( Settings::class, 'enqueue' ) );
 		add_action( 'admin_enqueue_scripts', array( ThemeChromeAdmin::class, 'enqueue' ) );
+		add_action( 'admin_enqueue_scripts', array( QueueAdmin::class, 'enqueue' ) );
 		add_filter( 'post_row_actions', array( PostAction::class, 'row' ), 10, 2 );
 		add_filter( 'page_row_actions', array( PostAction::class, 'row' ), 10, 2 );
 		add_action( 'admin_post_trans_enqueue', array( PostAction::class, 'handle' ) );
 		add_action( 'admin_post_trans_propose', array( PostAction::class, 'handle_propose' ) );
+		add_action( 'admin_post_trans_queue_retranslate', array( QueueAdmin::class, 'handle_retranslate' ) );
+		add_action( 'wp_ajax_trans_queue_retry', array( QueueAdmin::class, 'handle_retry' ) );
+		add_action( 'admin_post_trans_queue_retry', array( QueueAdmin::class, 'handle_retry' ) );
+		add_action( 'admin_post_trans_queue_cancel', array( QueueAdmin::class, 'handle_cancel' ) );
+		add_action( 'admin_post_trans_queue_save_limit', array( QueueAdmin::class, 'handle_save_limit' ) );
+		add_action( 'admin_post_trans_queue_group', array( QueueAdmin::class, 'handle_group' ) );
+		add_action( 'admin_post_trans_queue_toggle', array( QueueAdmin::class, 'handle_toggle' ) );
+		add_action( 'admin_post_trans_queue_reschedule', array( QueueAdmin::class, 'handle_reschedule' ) );
+		add_action( 'wp_ajax_trans_queue_assist', array( QueueAdmin::class, 'ajax_assist' ) );
+		add_action( 'wp_ajax_trans_queue_poll', array( QueueAdmin::class, 'ajax_poll' ) );
+		add_action( 'wp_ajax_trans_queue_search_posts', array( QueueAdmin::class, 'ajax_search_posts' ) );
+		add_action( 'wp_ajax_trans_queue_missing_list', array( QueueAdmin::class, 'ajax_missing_list' ) );
+		add_action( 'wp_ajax_trans_queue_group', array( QueueAdmin::class, 'ajax_queue_group' ) );
 		add_action( 'admin_post_trans_apply_proposal', array( PostAction::class, 'handle_apply' ) );
 		add_action( 'admin_post_trans_reject_proposal', array( PostAction::class, 'handle_reject' ) );
-		add_action( 'admin_post_trans_bulk_create', array( BatchAdmin::class, 'handle_create' ) );
-		add_action( 'admin_post_trans_bulk_continue', array( BatchAdmin::class, 'handle_continue' ) );
-		add_action( 'admin_post_trans_bulk_start', array( BatchAdmin::class, 'handle_start' ) );
-		add_action( 'admin_post_trans_bulk_cancel', array( BatchAdmin::class, 'handle_cancel' ) );
-		add_action( 'admin_post_trans_bulk_save_budget', array( BatchAdmin::class, 'handle_save_budget' ) );
 		add_action( 'admin_post_trans_chrome_preview_menu', array( ThemeChromeAdmin::class, 'handle_preview_menu' ) );
 		add_action( 'admin_post_trans_chrome_sync_menu', array( ThemeChromeAdmin::class, 'handle_sync_menu' ) );
 		add_action( 'admin_post_trans_chrome_assign_menu', array( ThemeChromeAdmin::class, 'handle_assign_menu' ) );
 		add_action( 'admin_post_trans_chrome_preview_relabel', array( ThemeChromeAdmin::class, 'handle_preview_relabel' ) );
 		add_action( 'admin_post_trans_chrome_apply_relabel', array( ThemeChromeAdmin::class, 'handle_apply_relabel' ) );
 		add_action( 'admin_post_trans_chrome_footer', array( ThemeChromeAdmin::class, 'handle_footer' ) );
+		add_action( 'admin_post_trans_chrome_publish_footer', array( ThemeChromeAdmin::class, 'handle_publish_footer' ) );
 		add_action( 'admin_post_trans_chrome_refresh_links', array( ThemeChromeAdmin::class, 'handle_refresh_links' ) );
 		add_action( 'admin_post_trans_chrome_audit_links', array( ThemeChromeAdmin::class, 'handle_audit_links' ) );
 		add_action( 'admin_post_trans_chrome_save_labels', array( ThemeChromeAdmin::class, 'handle_save_labels' ) );
@@ -68,7 +81,11 @@ final class Plugin {
 		add_action( 'wp_ajax_trans_load_models', array( Settings::class, 'ajax_load_models' ) );
 		add_action( 'admin_notices', array( PostAction::class, 'notice' ) );
 		add_action( 'edit_form_after_title', array( PostAction::class, 'review_box' ) );
-		add_action( 'trans_process_queue', array( Worker::class, 'cron' ) );
+		// Core may spawn before the admin enqueue handler, including on ordinary page loads.
+		if ( ! empty( $_SERVER['SERVER_PORT'] ) && 80 === (int) $_SERVER['SERVER_PORT'] ) {
+			add_filter( 'cron_request', array( Queue::class, 'filter_cron_request_loopback' ) );
+		}
+		add_action( Queue::CRON_HOOK, array( Worker::class, 'cron' ) );
 
 		MenuFrontend::register();
 		FooterSync::register();
@@ -76,10 +93,33 @@ final class Plugin {
 		Canonical::register();
 		EnLinkScan::register();
 		EnNav::register_cache_hooks();
+		ImageAlt::register();
 
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			Cli::register();
 		}
+	}
+
+	/**
+	 * Liên kết nhanh dưới tên plugin trên Plugins.
+	 *
+	 * @param list<string> $links
+	 * @return list<string>
+	 */
+	public static function plugin_action_links( array $links ): array {
+		$extra = array();
+		if ( current_user_can( 'edit_posts' ) ) {
+			$extra[] = '<a href="' . esc_url( admin_url( 'admin.php?page=' . QueueAdmin::PAGE ) ) . '">'
+				. esc_html__( 'Hàng đợi dịch', 'trans' ) . '</a>';
+		}
+		if ( current_user_can( 'manage_options' ) ) {
+			$extra[] = '<a href="' . esc_url( admin_url( 'options-general.php?page=' . Settings::PAGE ) ) . '">'
+				. esc_html__( 'Cài đặt', 'trans' ) . '</a>';
+			$extra[] = '<a href="' . esc_url( admin_url( 'options-general.php?page=' . ThemeChromeAdmin::PAGE ) ) . '">'
+				. esc_html__( 'Menu & Footer', 'trans' ) . '</a>';
+		}
+
+		return array_merge( $extra, $links );
 	}
 
 	/**

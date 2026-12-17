@@ -1,5 +1,6 @@
 # Đặc tả plugin Trans cho WordPress
 
+**Tác giả:** [Thạch Thần Thánh](https://t.me/xie_shi)  
 **Ngày:** 16/12/2026  
 **Trạng thái:** Đề xuất baseline để triển khai pilot. Các mục cần xác nhận nằm ở cuối tài liệu.
 

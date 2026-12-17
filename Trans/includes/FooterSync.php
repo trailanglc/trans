@@ -3,6 +3,8 @@
  * Footer Flatsome theo ngôn ngữ (Theme Options UX Block).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);
@@ -146,85 +148,16 @@ final class FooterSync {
 			);
 		}
 
-		$queued = Enqueue::attempt( $source_id, $user_id );
-		if ( 'linked' === $queued['code'] && $queued['target_post_id'] > 0 && get_post( $queued['target_post_id'] ) ) {
-			self::store_map( $source_id, $queued['target_post_id'], (string) $info['theme_ref'] );
-
-			return array(
-				'ok'              => true,
-				'code'            => 'linked',
-				'message'         => $queued['message'],
-				'source_block_id' => $source_id,
-				'target_block_id' => $queued['target_post_id'],
-				'job_status'      => $queued['job_status'],
-			);
-		}
-
-		$job_id = (int) ( $queued['job_id'] ?? 0 );
-		// Job completed cũ nhưng post EN đã mất / enqueue không mở lại → reopen terminal rồi chạy lại.
-		if ( ! in_array( $queued['code'], array( 'queued', 'in_progress' ), true ) ) {
-			$source = get_post( $source_id );
-			if ( ! $source instanceof \WP_Post ) {
-				return array(
-					'ok'              => false,
-					'code'            => $queued['code'],
-					'message'         => $queued['message'],
-					'source_block_id' => $source_id,
-					'target_block_id' => 0,
-					'job_status'      => $queued['job_status'],
-				);
-			}
-			$fingerprint = '';
-			if ( ! FakeProvider::enabled() ) {
-				$block = Credentials::sending_block();
-				if ( null !== $block ) {
-					return array(
-						'ok'              => false,
-						'code'            => $block['code'],
-						'message'         => $block['message'],
-						'source_block_id' => $source_id,
-						'target_block_id' => 0,
-						'job_status'      => '',
-					);
-				}
-				$fingerprint = Credentials::job_fingerprint();
-			}
-			$target_row_id = Jobs::ensure_target( 'blocks', $source_id );
-			$reopened      = Jobs::queue( $target_row_id, Fingerprint::of_source( $source ), $fingerprint, true );
-			$job_id        = is_array( $reopened ) ? (int) $reopened['id'] : 0;
-			if ( $job_id <= 0 ) {
-				return array(
-					'ok'              => false,
-					'code'            => $queued['code'],
-					'message'         => $queued['message'],
-					'source_block_id' => $source_id,
-					'target_block_id' => 0,
-					'job_status'      => $queued['job_status'],
-				);
-			}
-		}
-
-		if ( $job_id > 0 ) {
-			Worker::run_job( $job_id );
-		}
-
-		$map    = Languages::resolve();
-		$linked = $map->translation( $source_id, SiteStatus::TARGET_SLUG );
-		$target = null !== $linked ? (int) $linked : 0;
-		if ( $target <= 0 ) {
-			$fresh = $job_id > 0 ? Jobs::job( $job_id ) : null;
-			$code  = is_array( $fresh ) ? (string) ( $fresh['result_code'] ?? 'failed' ) : 'failed';
-			$msg   = is_array( $fresh ) && '' !== (string) ( $fresh['error_message'] ?? '' )
-				? (string) $fresh['error_message']
-				: __( 'Không tạo được footer tiếng Anh.', 'trans' );
-
+		$result = Enqueue::direct( $source_id, $user_id );
+		$target = (int) $result['target_post_id'];
+		if ( ! in_array( $result['code'], array( 'draft_created', 'linked' ), true ) || $target <= 0 ) {
 			return array(
 				'ok'              => false,
-				'code'            => $code,
-				'message'         => $msg,
+				'code'            => $result['code'],
+				'message'         => $result['message'] ?: __( 'Không tạo được footer tiếng Anh.', 'trans' ),
 				'source_block_id' => $source_id,
 				'target_block_id' => 0,
-				'job_status'      => is_array( $fresh ) ? (string) ( $fresh['status'] ?? '' ) : '',
+				'job_status'      => $result['job_status'],
 			);
 		}
 
@@ -233,10 +166,109 @@ final class FooterSync {
 		return array(
 			'ok'              => true,
 			'code'            => 'created',
-			'message'         => __( 'Đã tạo footer tiếng Anh (nháp). Xuất bản để /en/ dùng bản Anh.', 'trans' ),
+			'message'         => __( 'Đã tạo footer tiếng Anh (nháp). Bấm Xuất bản trên trang này để /en/ dùng bản Anh — không cần mở UX Builder.', 'trans' ),
 			'source_block_id' => $source_id,
 			'target_block_id' => $target,
 			'job_status'      => 'draft',
+		);
+	}
+
+	/**
+	 * Xuất bản UX Block footer Anh đã tạo (không bắt buộc mở editor/UX Builder).
+	 *
+	 * @return array{ok: bool, code: string, message: string, source_block_id: int, target_block_id: int, job_status: string}
+	 */
+	public static function publish_english( int $user_id ): array {
+		$info      = self::inspect();
+		$source_id = (int) ( $info['source_block_id'] ?? 0 );
+		$target_id = (int) ( $info['target_block_id'] ?? 0 );
+
+		if ( 'ux_block' !== ( $info['mode'] ?? '' ) || $source_id <= 0 ) {
+			return array(
+				'ok'              => false,
+				'code'            => 'not_ux_block',
+				'message'         => __( 'Footer hiện không lấy từ UX Block Theme Options.', 'trans' ),
+				'source_block_id' => $source_id,
+				'target_block_id' => $target_id,
+				'job_status'      => (string) ( $info['target_status'] ?? '' ),
+			);
+		}
+
+		if ( $target_id <= 0 ) {
+			return array(
+				'ok'              => false,
+				'code'            => 'missing_en',
+				'message'         => __( 'Chưa có footer tiếng Anh để xuất bản. Hãy tạo trước.', 'trans' ),
+				'source_block_id' => $source_id,
+				'target_block_id' => 0,
+				'job_status'      => '',
+			);
+		}
+
+		$post = get_post( $target_id );
+		if ( ! $post instanceof \WP_Post ) {
+			return array(
+				'ok'              => false,
+				'code'            => 'missing_post',
+				'message'         => __( 'Không tìm thấy UX Block footer tiếng Anh.', 'trans' ),
+				'source_block_id' => $source_id,
+				'target_block_id' => $target_id,
+				'job_status'      => '',
+			);
+		}
+
+		if ( 'publish' === $post->post_status ) {
+			self::store_map( $source_id, $target_id, (string) ( $info['theme_ref'] ?? '' ) );
+
+			return array(
+				'ok'              => true,
+				'code'            => 'already_published',
+				'message'         => __( 'Footer tiếng Anh đã xuất bản sẵn.', 'trans' ),
+				'source_block_id' => $source_id,
+				'target_block_id' => $target_id,
+				'job_status'      => 'publish',
+			);
+		}
+
+		if ( $user_id <= 0 || ! user_can( $user_id, 'publish_post', $target_id ) ) {
+			return array(
+				'ok'              => false,
+				'code'            => 'forbidden',
+				'message'         => __( 'Bạn không có quyền xuất bản UX Block này.', 'trans' ),
+				'source_block_id' => $source_id,
+				'target_block_id' => $target_id,
+				'job_status'      => (string) $post->post_status,
+			);
+		}
+
+		$updated = wp_update_post(
+			array(
+				'ID'          => $target_id,
+				'post_status' => 'publish',
+			),
+			true
+		);
+		if ( is_wp_error( $updated ) ) {
+			return array(
+				'ok'              => false,
+				'code'            => 'publish_failed',
+				'message'         => $updated->get_error_message(),
+				'source_block_id' => $source_id,
+				'target_block_id' => $target_id,
+				'job_status'      => (string) $post->post_status,
+			);
+		}
+
+		clean_post_cache( $target_id );
+		self::store_map( $source_id, $target_id, (string) ( $info['theme_ref'] ?? '' ) );
+
+		return array(
+			'ok'              => true,
+			'code'            => 'published',
+			'message'         => __( 'Đã xuất bản footer tiếng Anh. Khách /en/ sẽ dùng bản Anh (purge cache nếu có).', 'trans' ),
+			'source_block_id' => $source_id,
+			'target_block_id' => $target_id,
+			'job_status'      => 'publish',
 		);
 	}
 

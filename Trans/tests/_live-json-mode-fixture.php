@@ -2,6 +2,9 @@
 /**
  * Live Agnes: dịch fixture mới với JSON mode (response_format.json_object).
  * Không FakeProvider. Không in API key.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

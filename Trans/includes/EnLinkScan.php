@@ -3,6 +3,8 @@
  * Rà và áp dụng link nội bộ trên bản EN (preview → chọn → apply).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

@@ -3,6 +3,8 @@
  * Quy tắc chọn URL tiếng Anh dùng chung (menu, footer, link nội bộ).
  *
  * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 declare(strict_types=1);

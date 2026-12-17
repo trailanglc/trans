@@ -1,5 +1,6 @@
 # Hướng dẫn SEO: Làm bản tiếng Anh (Header / Footer / Trang / Bài)
 
+**Tác giả:** [Thạch Thần Thánh](https://t.me/xie_shi)  
 **Đối tượng:** team SEO (không cần biết code)  
 **Site mẫu đã kiểm:** `http://localhost:8080/` (VI) và `http://localhost:8080/en/` (EN)  
 **Ngày xác minh:** 17/12/2026  
@@ -17,7 +18,7 @@
 | Menu trên (Trang chủ, Thể thao, Casino…) | **Giao diện → Menu** + trang **Trans Menu & Footer** | Tạo menu EN bằng Trans, gán vị trí EN |
 | Nút đỏ **ĐĂNG KÝ / ĐĂNG NHẬP** trên header | **Flatsome → Theme Options → Header** (nút 1 & 2) | **Chưa tự dịch theo ngôn ngữ** → chỉnh tay / ghi chú bên dưới |
 | Footer xanh (SẢN PHẨM HOT, HƯỚNG DẪN…) | **UX Blocks** + Theme Options `footer` | Tạo block EN bằng Trans → **Xuất bản** |
-| Nội dung trang / bài | **Trang** / **Bài viết** | Nút Trans **Tạo bản tiếng Anh** → sửa SEO tay → Xuất bản |
+| Nội dung trang / bài / UX Block | **Trans → Hàng đợi dịch** (tab **Chưa có bản Anh**) hoặc nút trên từng bài | Chọn nhiều → xếp hàng đợi → đợi nháp EN → sửa SEO tay → Xuất bản |
 | Title / Meta Rank Math bản Anh | Màn sửa bản Anh | **SEO chỉ làm tay** trên bản Anh (Trans không dịch Rank Math) |
 
 ---
@@ -108,9 +109,8 @@ Nếu `/en/` **không có mục menu nào**: báo kỹ thuật — thường do 
    - **UX Block Anh** = chưa có / nháp / đã xuất bản.
 3. Bấm **Tạo footer tiếng Anh**.
    - Nếu đã có bản Anh: Trans **dùng lại**, không tạo trùng.
-4. Vào **UX Blocks** (menu trái) → mở bản Anh vừa tạo.
-5. Rà nội dung, link, ảnh/CTA.
-6. **Xuất bản** bản Anh.
+4. (Tuỳ chọn) **Mở bản nháp** để rà nội dung, link, ảnh/CTA — không bắt buộc.
+5. Trên thẻ **Bản Anh**, bấm **Xuất bản footer tiếng Anh** (không cần vào UX Builder).
 
 > Quan trọng: khi bản Anh còn **Nháp**, khách vào `/en/` **vẫn thấy footer Việt**. Chỉ sau **Xuất bản** mới đổi sang footer Anh.  
 > Trang `/` luôn giữ footer Việt.
@@ -128,9 +128,34 @@ Nếu `/en/` **không có mục menu nào**: báo kỹ thuật — thường do 
 
 ---
 
-## 4. Trang và bài viết → tiếng Anh (giống quy trình SEO quen thuộc)
+## 4. Trang / bài / UX Block → tiếng Anh
 
-### 4.1. Tạo bản Anh
+Có **hai cách**. Ưu tiên **Hàng đợi** khi dịch nhiều mục; dùng nút trên từng bài khi chỉ làm 1–2 trang.
+
+### 4.1. Cách chính: Trans → Hàng đợi dịch (chọn nhiều)
+
+1. Vào **Trans → Hàng đợi dịch** (menu trái, hoặc link dưới tên plugin trên trang Plugins).
+2. Tab mặc định **Chưa có bản Anh** — danh sách nội dung tiếng Việt **chưa có** bản Anh (nháp / publish đều tính là đã có).
+3. (Tuỳ chọn) Lọc **Tất cả / Bài viết / Trang / UX Block**, hoặc tìm theo tiêu đề (ID chỉ khi cần).
+4. Tick các mục cần dịch. Có thể **Chọn trang này**, sang trang sau vẫn giữ lựa chọn **trong cùng bộ lọc**. Đổi loại nội dung / từ khóa → lựa chọn bị xóa (tránh xếp nhầm).
+5. Thanh dưới hiện **Đã chọn X · Còn Y chỗ**. Nếu X > Y: bỏ chọn bớt — Trans **không** tự cắt danh sách.
+6. Bấm **Xếp X mục vào hàng đợi** (một lần, không hộp thoại xác nhận). Thao tác này luôn **tạo bản nháp Anh** (không phải đề xuất cập nhật).
+7. Thông báo **Đã xếp X mục** + link **Xem hàng đợi**. Ở lại tab để chọn tiếp nếu cần.
+8. Sang tab **Hàng đợi**:
+   - Theo dõi **Chờ / Đang chạy / Thành công / Thất bại**.
+   - Job xong: **Mở bản Anh** (nháp) → sửa nội dung + Rank Math tay → **Xuất bản**.
+   - Job **Đang chờ**: có nút **Hủy** (bỏ xếp trước khi worker nhận). Sau khi hủy, mục có thể xuất hiện lại ở tab Chưa có bản Anh.
+   - Job **Đang chạy**: không hủy được — đợi xong (trạng thái tự cập nhật nếu giữ tab mở).
+   - Job lỗi: đọc lý do → **Thử lại** (không xếp lại từ tab Chưa có bản Anh).
+   - Mục **Tình trạng chạy nền** / hướng dẫn WP-Cron nằm ở tab này.
+9. Danh sách **Chưa có bản Anh** tự ẩn mục đã xếp hoặc đã có bản Anh.
+
+> Giới hạn chờ mặc định **20** job (`pending` + `retry`). Hết chỗ thì đợi worker chạy xong hoặc nhờ admin tăng giới hạn trên tab Hàng đợi.  
+> Không cần giữ tab Admin mở — worker chạy nền (WP-Cron spawn ngay sau xếp hàng, hoặc `wp trans work`).  
+> **Shared hosting:** nếu host hỗ trợ, cron mỗi phút gọi `wp-cron.php`. Khi `DISABLE_WP_CRON` bật → bắt buộc cron hosting hoặc CLI.  
+> **VPS/Docker:** có thể chạy vòng lặp `docker/trans-worker.sh` dưới supervisor (mẫu `autostart=false`, không tự bật production).
+
+### 4.2. Cách phụ: nút trên từng Trang / Bài viết
 
 1. Vào **Trang** (hoặc **Bài viết**).
 2. Lọc **Tiếng Việt** (tab Polylang).
@@ -139,15 +164,17 @@ Nếu `/en/` **không có mục menu nào**: báo kỹ thuật — thường do 
 
 ![Danh sách trang VI](images/08-admin-pages-list.png)
 
-4. Đợi job xong (thường vài giây–vài phút). Bản Anh mặc định là **Nháp**.
+4. Job vào cùng Hàng đợi như mục 4.1. Bản Anh mặc định là **Nháp**.
 5. Mở bản Anh → kiểm tra nội dung, heading, CTA, shortcode Flatsome.
 6. **Rank Math trên bản Anh:** nhập Title / Description / Focus keyword **bằng tay** (Trans không ghi SEO).
 7. **Xuất bản** khi sẵn sàng. Khách chỉ thấy bản publish; nháp không lộ qua `/en/…`.
 
-### 4.2. Xác minh trang/bài
+### 4.3. Xác minh trang/bài
 
 | Bước | Đạt khi |
 |---|---|
+| Tab Chưa có bản Anh | Chỉ hiện mục thật sự thiếu EN; mục đang chờ/lỗi không hiện để tick lại |
+| Tab Hàng đợi | Thấy trạng thái + **Mở bản Anh** / **Thử lại** đúng |
 | URL EN mở được khi đã publish | Có hreflang / chuyển ngôn ngữ đúng |
 | Rank Math title tay | Không bị Trans ghi đè sau “Áp dụng đề xuất” |
 | UX Block trong trang | Có bản Anh hoặc cảnh báo “thiếu UX Block Anh” trên danh sách |
@@ -158,11 +185,11 @@ Nếu `/en/` **không có mục menu nào**: báo kỹ thuật — thường do 
 ## 5. Thứ tự làm việc đề xuất cho SEO (tránh làm lại)
 
 ```text
-1) Dịch & xuất bản các Trang/Bài/Danh mục quan trọng (Home, trang menu trỏ tới…)
-2) Tạo / cập nhật Menu EN (Trans Menu & Footer) → gán primary + primary_mobile
-3) Tạo Footer EN → Xuất bản UX Block Anh
-4) Kiểm tra ẩn danh / và /en/ (desktop + mobile)
-5) SEO tay Rank Math trên từng bản Anh
+1) Trans → Hàng đợi: chọn nhiều Trang/Bài/UX Block thiếu EN → xếp hàng → đợi nháp
+2) Mở từng bản Anh → SEO tay Rank Math → Xuất bản các trang menu trỏ tới (Home…)
+3) Tạo / cập nhật Menu EN (Trans Menu & Footer) → gán primary + primary_mobile
+4) Tạo Footer EN → Xuất bản UX Block Anh
+5) Kiểm tra ẩn danh / và /en/ (desktop + mobile)
 6) Purge cache (LiteSpeed) nếu thấy nội dung cũ
 ```
 

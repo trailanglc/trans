@@ -2,6 +2,9 @@
 /**
  * Nghiệm thu M1 bằng provider thật: tạo fixture Classic, enqueue, chạy worker, báo cáo.
  * Không in API key. Giữ bài 334 và cặp 578↔579.
+ * @package Trans
+ * @author Thạch Thần Thánh
+ * @link https://t.me/xie_shi
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

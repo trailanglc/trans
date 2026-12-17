@@ -1,13 +1,35 @@
 # Kế hoạch triển khai và nghiệm thu Trans
 
+**Tác giả:** [Thạch Thần Thánh](https://t.me/xie_shi)  
 **Ngày:** 17/12/2026  
 **Đặc tả sản phẩm:** [Trans-Specification.md](Trans-Specification.md).
 
 ## Ưu tiên hiện tại
 
-**Tạm dừng:** M4.3 tiếp, Bulk live Start, runner nền hàng loạt, CLI batch tick (M4.4).
+**Tạm dừng:** M4.3 tiếp, Bulk live Start, runner nền Bulk hàng loạt, CLI batch tick (M4.4). **Đã gỡ** menu Công cụ → Trans Bulk (`BatchAdmin`), `ModelPrices`, và logic ngân sách chết trong `BatchBudget` — nhóm nhỏ dùng Hàng đợi; Bulk UI bật lại khi mở pilot.
 
 **M3.S · dịch lẻ + menu/footer + link điều hướng EN** — Fake + chrome runner đạt. Settings Agnes đã nối. **Bulk live vẫn khóa.**
+
+**Vận hành worker (18/12/2026)**
+
+- Từ thư mục multi-lang chạy `docker compose -f docker-compose.yml -f Trans/worker.compose.yml up -d trans-worker` cho stack local. Xem log bằng `docker compose -f docker-compose.yml -f Trans/worker.compose.yml logs --tail 50 trans-worker`.
+- VPS có WP-CLI chạy một tiến trình `wp trans work --wait=120 --limit=5` dưới supervisor với autorestart cả khi thoát thành công. Tiến trình kiểm tra mỗi 2 giây lúc rảnh, thoát sau 120 giây chờ hoặc sau một lượt xử lý để nạp lại WordPress. Cấu hình user và đường dẫn theo site.
+- Quản trị viên có thể tạm dừng nhận job mới hoặc bật lại trong Trans → Hàng đợi. Công tắc điều khiển việc nhận job của plugin. Quản lý tiến trình Docker bằng Compose. Khi mở Admin, AJAX hỗ trợ xử lý nếu job chờ chưa có runner nhận. Kiểm tra production bằng cách xếp job, đóng tab rồi xác minh log và kết quả.
+- Dịch ngay từ danh sách bài, trang, UX Block và tạo footer chạy trực tiếp. Tab Chưa có bản Anh và Thử lại dùng hàng đợi.
+
+**Hàng đợi nền (17/12/2026):** Worker: WP-Cron `trans_process_queue` + `wp trans work`. Giới hạn chờ mặc định **20** (`pending`+`retry`; `running` hiển thị riêng). Nhóm nhỏ qua `Enqueue::attempt_group` (GET_LOCK, all-or-nothing). Trang **Trans → Hàng đợi dịch**. Retry thủ công có nonce; **không** watchdog đưa `failed` lại queue. Schema v8: `requested_by`, `group_id`, bảng `trans_queue_groups`.
+
+**Siết enqueue→claim (17/12/2026):** Lịch `trans_process_queue` căn `Jobs::has_claimable_now` / `next_claimable_at` (cùng SQL claim, gồm running hết lease). Claimable now → hẹn `time()` + `Queue::activate_worker` (spawn loopback Docker-safe); chỉ retry tương lai → hẹn `available_at`. Giữ event đã due; kéo lịch về now khi job mới sẵn sàng trong lúc còn lịch tương lai. Nhóm: activate **một lần sau unlock**. Không Worker trong request enqueue. Nudge chỉ lúc mở tab Hàng đợi (không mỗi poll). VPS: mẫu `docker/trans-worker.sh` + supervisord example (`autostart=false`). Shared hosting: WP-Cron spawn + cron hosting `wp-cron.php` nếu có; `DISABLE_WP_CRON` → CLI/cron bắt buộc. Đo latency: `tests/queue-latency-acceptance.php`. **Số đo Fake local Docker (17/12/2026):** `admin_enqueue_ms≈5.8`, `enqueue_to_claim_ms≈7.5` (claim trong cùng process sau activate; spawn HTTP tách request). Bootstrap idle: `wp eval` ≈0.29s, `wp trans work --limit=1` (queue rỗng) ≈0.40s → giữ `SLEEP_IDLE=2` trong script runner.
+
+**Chẩn đoán chạy nền (17/12/2026):** Phân tầng UI: đã xếp hàng / đã hẹn cron / đã thử kích (`spawn_attempted_at`) / runner thức dậy (`last_runner_*`, có thể khi queue trống) / đang chạy chỉ khi job `running` sau claim. Hiện giây chờ claimable. Enqueue OK nhưng hẹn lỗi → `queued_no_schedule`. Nút **Hẹn lại worker** (nonce, chỉ lịch+spawn). Đếm failed DB thật. GET_LOCK timeout ≠ lỗi schema/quyền.
+
+**UI Hàng đợi (17/12/2026):** Schema v9 `request_kind` (`translate`|`propose`) ghi lúc enqueue — không suy loại từ `target_id` sau `draft_created`. Cột Nguồn: tiêu đề + dòng phụ `Trang/Bài viết/UX Block · #ID`; tôn trọng quyền; nguồn xóa / hết tiêu đề (ẩn khỏi list). Batch-load post + proposal theo trang. Trạng thái: `draft_created` → “Đã tạo bản nháp”; proposal → “Đã tạo đề xuất”. Nút Mở bản Anh / Xem đề xuất / Thử lại.
+
+**Tab Chưa có bản Anh (17/12/2026):** Mặc định mở tab liệt kê VI thiếu EN (post/page/blocks), lọc loại + tìm tiêu đề (ID tùy chọn), chọn nhiều trang, sticky “Xếp vào hàng đợi” qua `Enqueue::attempt_group` (luôn tạo nháp). Loại mục đã có EN draft/publish/…, job pending/retry/running, và job lỗi (retry chỉ từ tab Hàng đợi). Sau xếp: ở lại list, thông báo + link Xem hàng đợi. Tab Hàng đợi giữ lịch sử, chẩn đoán WP-Cron, giới hạn chỗ.
+
+**Pilot nghiệm thu staging (17/12/2026):** Fake runners m1/m2/m3/m3s/chrome/canonical/queue/m4/api/api02 + `single-translate-acceptance` + `_pilot-acceptance-extra` đạt. Agnes live smoke: page `2032→2033` job `#447` `draft_created` http=1. Guest publish tạm: hreflang vi↔en, canonical đúng, SEO tay trên EN; hoàn nguyên draft → Rank Math redirect `/` (không lộ nháp). Bulk live vẫn khóa. Baseline 936/937 thiếu; 578/579 trên staging là `nav_menu_item` (không phải Fake pair).
+
+**Không quản lý token/chi phí trong Trans (17/12/2026):** Gỡ UI giá model, budget cap, spent/reserved, dự toán token/tiền. Bulk HTTP **không** reserve/đối soát ngân sách; `start_gate` không còn `budget_required` / `price_*` / `live_budget_lock` — live khóa bằng `live_start_lock` (nghiệm thu provider). Cột/bảng ngân sách cũ giữ để nâng cấp. Dry-run/Review chỉ đếm mục xếp hàng / bỏ qua + lý do. Giữ giới hạn hàng chờ, concurrency, retry HTTP (429/timeout/quota), không tự retry job `failed`.
 
 **JSON mode (17/12/2026):** Chỉ khi `base_url` host = `apihub.agnes-ai.com` **và** model = `agnes-3.0-flash`, request dịch segment gửi `response_format: {"type":"json_object"}`. Probe kết nối **không** gắn field này. Provider/model khác giữ payload cũ. Không tự retry bỏ `response_format`. Không triển khai `json_schema`. Cache segment giữ nguyên (prompt + kiểm tra ID/placeholder không đổi).
 
@@ -20,8 +42,21 @@
 | Footer | Theme Options UX Block → **Tạo footer tiếng Anh**; `/en/` chỉ dùng block Anh đã publish; rewrite href/shortcode trong footer EN; nháp giữ footer VI. |
 | Dịch lại | Proposal M3; bản mới `draft`; SEO tay không trong payload. |
 | SEO | Không dịch Rank Math; fingerprint chỉ nội dung. |
-| Admin drain | Chỉ `Worker::run_job` đúng job (+ block lồng trong đó). Không quét hàng đợi chung. |
+| Admin enqueue | Chỉ xếp hàng + link tới job; cron/CLI xử lý. Nested UX Block: `run_job` đúng job + `requested_by` (bypass limit). |
 | Baseline | Không đụng `97`, `334`, `578↔579`, `936→937` (staging hiện thiếu 578/579/936/937 — ghi nhận ngoài phạm vi menu). |
+
+### Nghiệm thu hàng đợi nền (17/12/2026)
+
+| Hạng mục | Giá trị / kết quả |
+|---|---|
+| Giới hạn chờ | **20** (cấu hình được trên trang Hàng đợi; đếm `pending`+`retry`) |
+| Bulk live | **Khóa** — nhóm nhỏ không đi vòng BatchDispatch Start live |
+| Auto-retry giữ nguyên | HTTP tạm thời trong `ChatClient` (429/5xx); `Jobs::defer_retry` khi batch pause; claim hết lease → claim lại. **Không** tự mở lại job `failed` |
+| Thử lại thủ công | Nonce + quyền + giới hạn chỗ; double-click → job mở hiện tại |
+| UX Block / cron | `requested_by` trên job; Worker `wp_set_current_user` + `BatchDispatch::push_context`; nested `bypass_limit` |
+| Hosting ít traffic | VPS: `wp trans work --limit=5`. Hosting không CLI: cron gọi `wp-cron.php` nếu hỗ trợ. Hướng dẫn ngay trên trang Hàng đợi. |
+| Chẩn đoán | Schedule fail, cron quá giờ, DISABLE_WP_CRON+CLI, retry chưa tới giờ, lease hết, DB lỗi — `queue-runner` Fake trên WP/MariaDB local. |
+| Regression Fake | `queue-runner` + m1 (và m2/m3 khi cần) = 0 failures trên Docker local. **Đã kiểm tra:** WP+MariaDB local (Fake). **Chỉ hướng dẫn cấu hình (chưa smoke hosting thật):** DISABLE_WP_CRON + system cron / shared hosting không WP-CLI. |
 
 ### Nghiệm thu M3.S (17/12/2026)
 
@@ -185,7 +220,7 @@ docker compose --profile tools run --rm -e TRANS_USE_FAKE_PROVIDER=1 \
 | Plugin | Entry point `Trans/trans.php`, namespace `Trans`. Tách mã admin, tích hợp WordPress, dịch, jobs và CLI theo nhu cầu từng mốc. Dùng API WordPress và các callback kích hoạt có kiểm tra lỗi. |
 | Ngôn ngữ | Cấu hình slug nguồn `vi`, slug đích `en`, locale Anh mặc định `en_US`. Kiểm tra ngôn ngữ đã khai báo trong Polylang trước enqueue. |
 | Khả năng chạy | Khi thiếu Polylang hoặc API thật, hiển thị chẩn đoán và vẫn chạy fixture/unit test. Dùng provider giả lập trong test để chạy luồng dịch xác định. |
-| Worker | Một implementation dùng chung. Dịch lẻ: Admin drain đồng bộ. Cron/`wp trans work` giữ cho phục hồi; **không** ưu tiên runner nền Bulk lúc này. |
+| Worker | Một implementation dùng chung. Dịch lẻ: enqueue nền + Cron/`wp trans work`. **không** ưu tiên runner nền Bulk lúc này. |
 | Bài và quyền | `post`, `page`, `blocks`. Người có quyền sửa đối tượng nguồn và tạo đối tượng đích được gửi dịch. Xem và áp dụng cập nhật kiểm tra quyền trên hai đối tượng. |
 | Xuất bản | Dùng thao tác biên tập WordPress cho bản Anh mới. Giữ slug đích ổn định sau lần xuất bản đầu. Mọi cập nhật tự động về liên kết sau publish phải đi qua kiểm tra version và đề xuất nếu chạm nội dung đã biên tập. |
 | Tương thích | Một bộ định tuyến ngôn ngữ hoạt động trên pilot. Kiểm thử plugin còn lại ở trạng thái tương ứng trước khi áp dụng lên site thật. |
@@ -201,7 +236,7 @@ Trans và Polylang Free được cài riêng. Trans gọi API công khai của P
 | Bảng theo prefix site | Trường và ràng buộc chính |
 |---|---|
 | `trans_targets` | `id`, `object_type`, `source_id`, `target_lang`, `target_id`, `applied_source_hash`, `applied_target_hash`, timestamps. Unique trên loại đối tượng, ID nguồn và ngôn ngữ đích. Đọc đối chiếu mapping Polylang trước khi ghi. |
-| `trans_batches` | ID, loại yêu cầu, người yêu cầu, bộ lọc đã xác định, ngân sách, trạng thái và thời điểm. Tạo khi triển khai bulk ở M4 (**tạm dừng mở rộng**). |
+| `trans_batches` | ID, loại yêu cầu, người yêu cầu, bộ lọc, trạng thái và thời điểm. Cột ngân sách/giá cũ giữ tương thích; luồng mới không bắt buộc. (**tạm dừng mở rộng** M4 live). |
 | `trans_jobs` | ID, target ID của Trans, batch ID tùy chọn, hash nguồn, version chính sách dịch, trạng thái, attempts, available_at, lease_until, claim_token, kết quả và lỗi đã rút gọn. |
 | `trans_segments` | Cache key dạng hash, bản Anh đã kiểm tra, phiên bản adapter/prompt, provider/model, timestamp. |
 | `trans_proposals` | Job ID, target ID của Trans, hash nguồn và hash bản đích lúc tạo, payload trường đề xuất (title/excerpt/content — **không SEO**), trạng thái và người/thời điểm duyệt. |
@@ -225,7 +260,7 @@ Dùng schema version, prefix của từng site, UTC cho timestamp và migration 
 | **M2 · Flatsome và quan hệ** | Shortcode bảo toàn cấu trúc; `blocks` + `[block]`; term/trang cha/link nội bộ. Rank Math **không** còn trong luồng dịch lẻ (đổi từ lúc đóng M2). | **Đã đóng** phần Flatsome/block; SEO tay theo ưu tiên hiện tại. |
 | **M3 · Dịch lại và duyệt** | Proposal, diff, CAS apply, fingerprint nội dung. | **Đã nghiệm thu** + chỉnh `m3.api.4` (bỏ SEO khỏi fingerprint/proposal). |
 | **M3.S · Dịch lẻ hoàn thiện** | Post/Page/UX Block; SEO tay; drain đúng job; Warnings; menu/footer Flatsome; `EnNav` link EN; canonical một nguồn; Rà link nội bộ EN. | **Fake + chrome + canonical/links đạt.** Agnes: Home EN `#566` đã sửa link; còn `dang-nhap-58win` chờ EN. |
-| **M4 · Dịch hàng loạt và WP‑CLI** | Bộ lọc, batch, ngân sách HTTP, CLI. | **Tạm dừng** sau M4.3 mock. Không mở Bulk live / runner nền. |
+| **M4 · Dịch hàng loạt và WP‑CLI** | Bộ lọc, batch (không giá/cap), CLI. Hàng đợi nền dịch lẻ/nhóm nhỏ đã ship. | **Tạm dừng** Bulk live. Start Fake OK; live chờ `live_start_lock`. |
 | **M5 · Xuất bản giới hạn và bàn giao** | Xuất bản nhóm nhỏ, sitemap/cache, runbook. | Sau khi M3.S ổn định trên pilot. |
 
 ### Trạng thái M2 trên staging (17/12/2026) — đã đóng nghiệm thu Flatsome
@@ -249,7 +284,7 @@ Dùng schema version, prefix của từng site, UTC cho timestamp và migration 
 
 **Rank Math (cập nhật m3.api.4):** không dịch/ghi trong Worker dịch lẻ hay Proposals apply. Biên tập viên nhập SEO trên bản Anh. Các khóa tham chiếu vẫn liệt kê trong `RankMath::KEYS` cho tương thích / Bulk sau này.
 
-**Adapter còn thiếu (ghi nhận):** alt ảnh attachment, nhãn widget/breadcrumb tĩnh ngoài UX Block, JSON-LD trong `<script>`, shortcode Flatsome ngoài bảng trên. *(Menu + footer Theme Options UX Block: đã có trong M3.S chrome.)*
+**Adapter còn thiếu (ghi nhận):** nhãn widget/breadcrumb tĩnh ngoài UX Block, JSON-LD trong `<script>`, shortcode Flatsome ngoài bảng trên. *(Menu + footer Theme Options UX Block: đã có trong M3.S chrome. Alt ảnh: ImageAlt. FakeProvider chỉ qua bootstrap kiểm thử; TranslationQuality chặn EN:+nguyên văn / verbatim trước khi ghi.)*
 
 ### Trạng thái M3 trên staging (17/12/2026) — hardening + nghiệm thu live + m3.api.4
 
@@ -287,9 +322,9 @@ docker compose --profile tools run --rm -e TRANS_ACCEPTANCE_MODE=fake -e TRANS_U
 
 **Policy lúc đóng M4.3 mock:** `m3.api.3` (nay site lên `m3.api.4` cho dịch lẻ). **Schema:** v7 — `trans_http_attempts`.
 
-Đã ship (không mở rộng tiếp lúc này): `BatchExecution`, claim Bulk, dual-batch, cancel, `BatchBudget` + gate HTTP, Start Fake. Start live vẫn `live_budget_lock`.
+Đã ship (không mở rộng tiếp lúc này): `BatchExecution`, claim Bulk, dual-batch, cancel, Start Fake. HTTP Bulk không phụ thuộc giá/cap. Start live vẫn `live_start_lock`.
 
-**Còn thiếu khi mở lại M4:** bỏ `live_budget_lock` sau live smoke; settle usage muộn; pause/resume thủ công; CLI batch tick; rate limit toàn cục; báo cáo chi phí Review.
+**Còn thiếu khi mở lại M4:** bỏ `live_start_lock` sau live smoke provider; pause/resume thủ công; CLI batch tick; rate limit toàn cục. **Không** đưa lại báo cáo chi phí/token vào sản phẩm.
 
 **Không** tự mở pilot Bulk Agnes trong giai đoạn M3.S.
 
@@ -298,7 +333,7 @@ docker compose --profile tools run --rm -e TRANS_ACCEPTANCE_MODE=fake -e TRANS_U
 - Agnes chỉ là cấu hình staging. Base URL và model từ Settings; client Chat Completions chung.
 - Bộ tách/ghép segment: tiêu đề, H2/H3, đoạn, thuộc tính Flatsome hiển thị. Không gửi segment Rank Math.
 - Glossary trong payload; cache theo policy version (`m3.api.4` tách khóa mới).
-- Báo cáo mỗi job: segments, cache hit, HTTP, token.
+- Báo cáo mỗi job: segments, cache hit, HTTP (không bắt buộc token/tiền trên UI).
 - Giữ fixture 578 ↔ 579 cho FakeProvider. Fixture nghiệm thu dịch lẻ: `trans_single_translate_ids` (không đụng baseline).
 
 ## 4. Ma trận kiểm thử tối thiểu
