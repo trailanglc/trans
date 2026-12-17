@@ -17,6 +17,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 final class QueueAdmin {
 
+	private static ?array $initial_snapshot = null;
+
 	public const PAGE = 'trans-queue';
 
 	public const TAB_MISSING = 'missing';
@@ -59,13 +61,14 @@ final class QueueAdmin {
 			(string) filemtime( dirname( TRANS_FILE ) . '/assets/queue-admin.js' ),
 			true
 		);
-		if ( self::TAB_QUEUE === self::current_tab() ) {
+		$tab = self::current_tab();
+		if ( self::TAB_QUEUE === $tab ) {
 			Queue::nudge_overdue_cron();
+			self::$initial_snapshot = Queue::snapshot();
 		}
-		$snap = Queue::snapshot();
-		$wait = null !== $snap['waiting'] ? (int) $snap['waiting'] : 0;
-		$run  = null !== $snap['running'] ? (int) $snap['running'] : 0;
-		$tab  = self::current_tab();
+		$snap = self::$initial_snapshot ?? array();
+		$wait = (int) ( $snap['waiting'] ?? 0 );
+		$run  = (int) ( $snap['running'] ?? 0 );
 		wp_localize_script(
 			'trans-queue-admin',
 			'transQueue',
@@ -84,7 +87,7 @@ final class QueueAdmin {
 				'idlePollMs'   => 10000,
 				'page'         => self::PAGE,
 				'tab'          => $tab,
-				'slotsFree'    => Queue::slots_free(),
+				'slotsFree'    => (int) ( $snap['slots_free'] ?? 0 ),
 				'maxWaiting'   => Queue::max_waiting(),
 				'queueUrl'     => self::tab_url( self::TAB_QUEUE ),
 				'i18n'         => array(
@@ -314,6 +317,7 @@ final class QueueAdmin {
 		}
 		$result = MissingEnQuery::query(
 			array(
+				'lookahead' => true,
 				'post_type' => isset( $_GET['post_type'] ) ? sanitize_key( (string) wp_unslash( $_GET['post_type'] ) ) : 'all',
 				's'         => isset( $_GET['s'] ) ? sanitize_text_field( (string) wp_unslash( $_GET['s'] ) ) : '',
 				'id'        => isset( $_GET['id'] ) ? absint( wp_unslash( $_GET['id'] ) ) : 0,
@@ -466,13 +470,22 @@ final class QueueAdmin {
 		);
 		$wait = null !== $snap['waiting'] ? (int) $snap['waiting'] : 0;
 		$run  = null !== $snap['running'] ? (int) $snap['running'] : 0;
-		ob_start();
-		self::render_table( $list['rows'] );
-		self::render_pagination( $list, $status, $group );
-		$history_html = ob_get_clean();
-		ob_start();
-		self::render_health( $snap );
-		$health_html = ob_get_clean();
+		$payloads = self::rows_payload( $list['rows'] );
+		$revision = self::history_revision( $payloads, $list, $status, $group );
+		$known = isset( $_GET['history_revision'] ) ? sanitize_key( wp_unslash( $_GET['history_revision'] ) ) : '';
+		$history_html = null;
+		if ( $known !== $revision ) {
+			ob_start();
+			self::render_table( $payloads );
+			self::render_pagination( $list, $status, $group );
+			$history_html = ob_get_clean();
+		}
+		$health_html = null;
+		if ( ! isset( $_GET['health_open'] ) || ! empty( $_GET['health_open'] ) ) {
+			ob_start();
+			self::render_health( $snap );
+			$health_html = ob_get_clean();
+		}
 		$group_row = $group > 0 ? QueueGroups::get( $group ) : null;
 		ob_start();
 		if ( is_array( $group_row ) ) {
@@ -486,6 +499,7 @@ final class QueueAdmin {
 				'total'    => $list['total'],
 				'query_ok' => ! empty( $list['query_ok'] ),
 				'active'   => ( $wait + $run + (int) ( $snap['ready'] ?? 0 ) ) > 0,
+				'history_revision' => $revision,
 				'history_html' => $history_html,
 				'health_html'  => $health_html,
 				'group_html'   => $group_html,
@@ -522,7 +536,7 @@ final class QueueAdmin {
 
 		$sources   = self::load_posts_meta( array_values( $source_ids ) );
 		$targets   = self::load_posts_meta( array_values( $target_ids ) );
-		$proposals = Proposals::map_for_job_ids( array_values( $job_ids ) );
+		$proposals = Proposals::map_for_job_ids( array_values( $job_ids ), true );
 
 		$out = array();
 		foreach ( $jobs as $job ) {
@@ -857,7 +871,6 @@ final class QueueAdmin {
 		if ( ! current_user_can( 'edit_posts' ) ) {
 			wp_die( esc_html__( 'Bạn không có quyền.', 'trans' ) );
 		}
-		Schema::migrate();
 
 		$tab = self::current_tab();
 		echo '<div class="wrap trans-queue-wrap" id="trans-queue-app" data-active-tab="' . esc_attr( $tab ) . '">';
@@ -928,6 +941,7 @@ final class QueueAdmin {
 
 		$result = MissingEnQuery::query(
 			array(
+				'lookahead' => true,
 				'post_type' => $type,
 				's'         => $s,
 				'id'        => $id,
@@ -940,7 +954,7 @@ final class QueueAdmin {
 		echo '<section class="trans-queue-panel trans-missing-panel" data-missing-root';
 		echo ' data-status="' . esc_attr( (string) $result['status'] ) . '"';
 		echo ' data-page="' . (int) $result['page'] . '"';
-		echo ' data-total="' . (int) $result['total'] . '"';
+		echo ' data-total="' . esc_attr( (string) $result['total'] ) . '"';
 		echo ' data-slots="' . (int) $result['slots_free'] . '">';
 
 		echo '<div class="trans-missing-toolbar">';
@@ -976,7 +990,7 @@ final class QueueAdmin {
 
 		echo '<p class="trans-queue-poll-message" role="status" data-missing-message hidden></p>';
 		echo '<div data-missing-body>';
-		self::render_missing_body( $result, $type, $s, $id );
+		self::render_missing_body( $result );
 		echo '</div>';
 
 		echo '<div class="trans-missing-actionbar" data-missing-actionbar hidden>';
@@ -990,7 +1004,7 @@ final class QueueAdmin {
 	/**
 	 * @param array<string, mixed> $result
 	 */
-	private static function render_missing_body( array $result, string $type, string $s, int $id ): void {
+	private static function render_missing_body( array $result ): void {
 		$status = (string) ( $result['status'] ?? '' );
 		if ( MissingEnQuery::STATUS_POLYLANG === $status || MissingEnQuery::STATUS_ERROR === $status ) {
 			echo '<div class="notice notice-error inline"><p>' . esc_html( (string) ( $result['message'] ?? '' ) ) . '</p>';
@@ -999,6 +1013,7 @@ final class QueueAdmin {
 			return;
 		}
 		if ( MissingEnQuery::STATUS_EMPTY === $status || array() === ( $result['items'] ?? array() ) ) {
+			self::render_missing_pagination( $result );
 			echo '<p class="trans-missing-empty" data-missing-empty>' . esc_html( (string) ( $result['message'] ?: __( 'Không còn nội dung thiếu bản Anh phù hợp bộ lọc.', 'trans' ) ) ) . '</p>';
 
 			return;
@@ -1023,7 +1038,7 @@ final class QueueAdmin {
 		}
 		echo '</div>';
 
-		self::render_missing_pagination( $result, $type, $s, $id );
+		self::render_missing_pagination( $result );
 	}
 
 	/**
@@ -1090,31 +1105,21 @@ final class QueueAdmin {
 	}
 
 	/**
-	 * @param array{total: int, page: int, per_page: int} $result
+	 * @param array{has_more: bool, page: int} $result
 	 */
-	private static function render_missing_pagination( array $result, string $type, string $s, int $id ): void {
-		$total_pages = (int) ceil( (int) $result['total'] / max( 1, (int) $result['per_page'] ) );
-		if ( $total_pages <= 1 ) {
+	private static function render_missing_pagination( array $result ): void {
+		$page = (int) $result['page'];
+		if ( 1 === $page && empty( $result['has_more'] ) ) {
 			return;
 		}
 		echo '<div class="tablenav"><div class="tablenav-pages" data-missing-pagination>';
-		echo paginate_links(
-			array(
-				'base'      => add_query_arg( 'paged', '%#%' ),
-				'format'    => '',
-				'current'   => (int) $result['page'],
-				'total'     => $total_pages,
-				'add_args'  => array_filter(
-					array(
-						'page'      => self::PAGE,
-						'tab'       => self::TAB_MISSING,
-						'post_type' => 'all' !== $type ? $type : null,
-						's'         => '' !== $s ? $s : null,
-						'id'        => $id > 0 ? $id : null,
-					)
-				),
-			)
-		);
+		if ( $page > 1 ) {
+			echo '<a class="button" data-missing-page="' . ( $page - 1 ) . '" href="' . esc_url( add_query_arg( 'paged', $page - 1 ) ) . '">' . esc_html__( '« Trang trước', 'trans' ) . '</a> ';
+		}
+		echo '<span class="button disabled" aria-current="page">' . $page . '</span>';
+		if ( ! empty( $result['has_more'] ) ) {
+			echo ' <a class="button" data-missing-page="' . ( $page + 1 ) . '" href="' . esc_url( add_query_arg( 'paged', $page + 1 ) ) . '">' . esc_html__( 'Trang sau »', 'trans' ) . '</a>';
+		}
 		echo '</div></div>';
 	}
 
@@ -1122,7 +1127,8 @@ final class QueueAdmin {
 		$status = isset( $_GET['status'] ) ? sanitize_key( (string) wp_unslash( $_GET['status'] ) ) : '';
 		$page   = isset( $_GET['paged'] ) ? max( 1, absint( wp_unslash( $_GET['paged'] ) ) ) : 1;
 		$group  = isset( $_GET['group_id'] ) ? absint( wp_unslash( $_GET['group_id'] ) ) : 0;
-		$snap   = Queue::snapshot();
+		$snap   = self::$initial_snapshot ?? Queue::snapshot();
+		self::$initial_snapshot = null;
 		$list   = Jobs::list_jobs(
 			array(
 				'status'   => $status,
@@ -1158,11 +1164,13 @@ final class QueueAdmin {
 		}
 		echo '</div>';
 		self::render_filters( $status, $group );
-		echo '<div data-queue-history>';
+		$payloads = self::rows_payload( $list['rows'] );
+		$revision = ! empty( $list['query_ok'] ) ? self::history_revision( $payloads, $list, $status, $group ) : '';
+		echo '<div data-queue-history data-revision="' . esc_attr( $revision ) . '">';
 		if ( isset( $list['query_ok'] ) && ! $list['query_ok'] ) {
 			echo '<p class="trans-queue-error">' . esc_html__( 'Không đọc được danh sách. Hãy làm mới sau khi kiểm tra kết nối cơ sở dữ liệu.', 'trans' ) . '</p>';
 		} else {
-			self::render_table( $list['rows'] );
+			self::render_table( $payloads );
 			self::render_pagination( $list, $status, $group );
 		}
 		echo '</div></section>';
@@ -1387,8 +1395,11 @@ final class QueueAdmin {
 	/**
 	 * @param list<array<string, mixed>> $rows
 	 */
-	private static function render_table( array $rows ): void {
-		$payloads = self::rows_payload( $rows );
+	private static function history_revision( array $rows, array $list, string $status, int $group ): string {
+		return hash( 'sha256', serialize( array( $rows, $list['total'], $list['page'], $status, $group ) ) );
+	}
+
+	private static function render_table( array $payloads ): void {
 		echo '<table class="widefat striped trans-queue-table"><thead><tr>';
 		echo '<th>' . esc_html__( 'Job', 'trans' ) . '</th>';
 		echo '<th>' . esc_html__( 'Nguồn', 'trans' ) . '</th>';
@@ -1544,22 +1555,23 @@ final class QueueAdmin {
 			return;
 		}
 		echo '<div class="tablenav"><div class="tablenav-pages">';
-		echo paginate_links(
-			array(
-				'base'      => add_query_arg( 'paged', '%#%' ),
-				'format'    => '',
-				'current'   => $list['page'],
-				'total'     => $total_pages,
-				'add_args'  => array_filter(
-					array(
-						'page'     => self::PAGE,
-						'tab'      => self::TAB_QUEUE,
-						'status'   => '' !== $status ? $status : null,
-						'group_id' => $group > 0 ? $group : null,
-					)
-				),
-			)
-		);
+		// Poll responses originate at admin-ajax.php. Keep all page links on the queue screen.
+		$current = (int) $list['page'];
+		$center  = min( $total_pages, max( 1, $current ) );
+		$pages = array_unique( array_merge( array( 1 ), range( max( 1, $center - 2 ), min( $total_pages, $center + 2 ) ), array( $total_pages ) ) );
+		$previous = 0;
+		foreach ( $pages as $number ) {
+			if ( $number > $previous + 1 ) {
+				echo ' … ';
+			}
+			if ( $number === $current ) {
+				echo '<span aria-current="page" class="page-numbers current">' . $number . '</span> ';
+			} else {
+				$url = self::tab_url( self::TAB_QUEUE, array( 'paged' => $number, 'status' => $status, 'group_id' => $group ?: null ) );
+				echo '<a class="page-numbers" href="' . esc_url( $url ) . '">' . $number . '</a> ';
+			}
+			$previous = $number;
+		}
 		echo '</div></div>';
 	}
 

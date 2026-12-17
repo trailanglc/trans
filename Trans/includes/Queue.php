@@ -693,35 +693,42 @@ final class Queue {
 	 * @return array<string, mixed>
 	 */
 	public static function snapshot(): array {
-		$waiting_q = self::query_waiting_count();
-		$running_q = self::query_running_count();
-		$ready_q   = self::query_ready_jobs();
-		$retry_q   = self::query_retry_scheduled_count();
-		$lease_q   = self::query_expired_lease_count();
-		$failed_q  = self::query_failed_open_count();
+		global $wpdb;
+		$now = Jobs::now();
+		$table = Schema::jobs_table();
+		$counts = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT COUNT(CASE WHEN status IN (%s,%s) THEN 1 END) AS waiting_n,
+					COUNT(CASE WHEN status = %s THEN 1 END) AS running_n,
+					COUNT(CASE WHEN status = %s AND available_at > %s THEN 1 END) AS retry_n,
+					COUNT(CASE WHEN status = %s AND lease_until < %s THEN 1 END) AS lease_n,
+					COUNT(CASE WHEN status IN (%s,%s,%s,%s) THEN 1 END) AS failed_n
+				FROM {$table} WHERE status IN (%s,%s,%s,%s,%s,%s,%s)",
+				Jobs::PENDING, Jobs::RETRY, Jobs::RUNNING,
+				Jobs::RETRY, $now, Jobs::RUNNING, $now,
+				Jobs::FAILED, Jobs::STALE, Jobs::CONFLICT, Jobs::RECONCILE,
+				Jobs::PENDING, Jobs::RETRY, Jobs::RUNNING, Jobs::FAILED, Jobs::STALE, Jobs::CONFLICT, Jobs::RECONCILE
+			),
+			ARRAY_A
+		);
+		$count_error = (string) $wpdb->last_error;
+		// Keep the batch pause/cancel and lease predicates shared with the scheduler.
+		$ready_q = self::query_ready_jobs();
 		$sched     = self::last_schedule_status();
 		$next_cron = wp_next_scheduled( self::CRON_HOOK );
 		$last_at   = self::last_runner_at();
 		$last_src  = self::last_runner_source();
 		$disable   = defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON;
 
-		$db_ok = $waiting_q['ok'] && $running_q['ok'] && $ready_q['ok'] && $retry_q['ok'] && $lease_q['ok'];
-		$db_code = '';
-		$db_msg  = '';
-		foreach ( array( $waiting_q, $running_q, $ready_q, $retry_q, $lease_q, $failed_q ) as $part ) {
-			if ( empty( $part['ok'] ) ) {
-				$db_code = (string) $part['code'];
-				$db_msg  = (string) $part['message'];
-				break;
-			}
-		}
-
-		$waiting = $waiting_q['ok'] ? (int) $waiting_q['count'] : null;
-		$running = $running_q['ok'] ? (int) $running_q['count'] : null;
+		$db_ok   = is_array( $counts ) && $ready_q['ok'];
+		$db_code = $db_ok ? '' : ( is_array( $counts ) ? $ready_q['code'] : self::classify_db_error( $count_error ) );
+		$db_msg  = $db_ok ? '' : ( is_array( $counts ) ? $ready_q['message'] : __( 'Không đọc được thống kê hàng đợi.', 'trans' ) );
+		$waiting = is_array( $counts ) ? (int) $counts['waiting_n'] : null;
+		$running = is_array( $counts ) ? (int) $counts['running_n'] : null;
 		$ready   = $ready_q['ok'] ? (int) $ready_q['count'] : null;
-		$retry_n = $retry_q['ok'] ? (int) $retry_q['count'] : null;
-		$lease_n = $lease_q['ok'] ? (int) $lease_q['count'] : null;
-		$failed  = $failed_q['ok'] ? (int) $failed_q['count'] : null;
+		$retry_n = is_array( $counts ) ? (int) $counts['retry_n'] : null;
+		$lease_n = is_array( $counts ) ? (int) $counts['lease_n'] : null;
+		$failed  = is_array( $counts ) ? (int) $counts['failed_n'] : null;
 
 		$health = self::classify_health(
 			array(

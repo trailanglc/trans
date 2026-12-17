@@ -500,7 +500,7 @@ final class Enqueue {
 		if ( FakeProvider::enabled() ) {
 			return FakeProvider::JOB_FINGERPRINT;
 		}
-		$block = Credentials::sending_block();
+		$block = Credentials::configuration_block();
 		if ( null !== $block ) {
 			return self::result( $block['code'], $block['message'] );
 		}

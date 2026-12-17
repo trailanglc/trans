@@ -58,7 +58,8 @@
 	function replacePanel(selector, markup) {
 		var panel = document.querySelector(selector);
 		if (panel && typeof markup === 'string' && !panel.contains(document.activeElement)) {
-			panel.innerHTML = markup;
+			if (panel.innerHTML !== markup) panel.innerHTML = markup;
+			return true;
 		}
 	}
 
@@ -103,6 +104,10 @@
 		var url = new URL(cfg.ajaxUrl, window.location.href);
 		url.searchParams.set('action', 'trans_queue_poll');
 		url.searchParams.set('nonce', cfg.nonce);
+		var historyPanel = document.querySelector('[data-queue-history]');
+		var healthPanel = document.querySelector('[data-queue-health-panel]');
+		if (historyPanel) url.searchParams.set('history_revision', historyPanel.dataset.revision || '');
+		if (healthPanel) url.searchParams.set('health_open', healthPanel.closest('details').open ? '1' : '0');
 		var params = new URLSearchParams(window.location.search);
 		['status', 'paged', 'group_id'].forEach(function (key) {
 			if (params.has(key)) {
@@ -133,7 +138,9 @@
 				});
 				replacePanel('[data-queue-health-panel]', data.data.health_html);
 				if (data.data.query_ok) {
-					replacePanel('[data-queue-history]', data.data.history_html);
+					if (replacePanel('[data-queue-history]', data.data.history_html)) {
+						historyPanel.dataset.revision = data.data.history_revision || '';
+					}
 					replacePanel('[data-queue-group]', data.data.group_html);
 					setPollError('');
 				} else {
@@ -292,7 +299,7 @@
 			slotsFree = typeof data.slots_free === 'number' ? data.slots_free : slotsFree;
 			root.setAttribute('data-status', status);
 			root.setAttribute('data-page', String(data.page || 1));
-			root.setAttribute('data-total', String(data.total || 0));
+			root.setAttribute('data-total', data.total === null ? '' : String(data.total || 0));
 			root.setAttribute('data-slots', String(slotsFree));
 
 			if (status === 'polylang_not_ready' || status === 'query_error') {
@@ -312,7 +319,8 @@
 				body.innerHTML =
 					'<p class="trans-missing-empty">' +
 					escapeHtml(data.message || i18n.emptyDone || '') +
-					'</p>';
+					'</p>' + renderPager(data);
+				bindPager();
 				updateActionBar();
 				return;
 			}
@@ -418,23 +426,15 @@
 		}
 
 		function renderPager(data) {
-			var totalPages = Math.ceil((data.total || 0) / Math.max(1, data.per_page || 20));
-			if (totalPages <= 1) {
-				return '';
-			}
-			var page = data.page || 1;
+			var page = Number(data.page) || 1;
+			if (page === 1 && !data.has_more) return '';
 			var html = '<div class="tablenav"><div class="tablenav-pages" data-missing-pagination>';
-			for (var p = 1; p <= totalPages; p++) {
-				if (p === page) {
-					html += '<span class="tablenav-pages-navspan button disabled" aria-current="page">' + p + '</span> ';
-				} else {
-					html +=
-						'<a class="button" href="#" data-missing-page="' +
-						p +
-						'">' +
-						p +
-						'</a> ';
-				}
+			if (page > 1) {
+				html += '<button type="button" class="button" data-missing-page="' + (page - 1) + '">« Trang trước</button> ';
+			}
+			html += '<span class="button disabled" aria-current="page">' + page + '</span>';
+			if (data.has_more) {
+				html += ' <button type="button" class="button" data-missing-page="' + (page + 1) + '">Trang sau »</button>';
 			}
 			html += '</div></div>';
 			return html;
@@ -685,6 +685,7 @@
 					if (!payload.success || !result || !['queued', 'queued_no_schedule', 'in_progress'].includes(result.code)) {
 						throw new Error((result && result.message) || i18n.enqueueError);
 					}
+					link.blur();
 					link.textContent = result.code === 'in_progress' ? 'Đang xử lý' : 'Đã xếp hàng';
 					assistQueue();
 					cfg.active = true;
@@ -697,6 +698,10 @@
 					setPollError(error instanceof SyntaxError ? i18n.enqueueError : error.message);
 				})
 				.finally(function () { retries.delete(id); });
+		});
+		var details = document.querySelector('[data-queue-health-panel]')?.closest('details');
+		if (details) details.addEventListener('toggle', function () {
+			if (details.open) poll(true);
 		});
 		cfg.active = !!cfg.active || hasOpenJobsInDom();
 		ensurePollTimer(cfg.active);

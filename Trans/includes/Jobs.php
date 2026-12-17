@@ -169,6 +169,27 @@ final class Jobs {
 		return is_array( $row ) ? $row : null;
 	}
 
+	/** Load the latest and latest open job for each source on the current admin page. */
+	public static function list_statuses( array $ids ): array {
+		global $wpdb;
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', $ids ) ) ) );
+		if ( ! $ids ) {
+			return array();
+		}
+		$jobs = Schema::jobs_table();
+		$targets = Schema::targets_table();
+		$in = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		$sql = "SELECT s.source_id, latest.status, latest.result_code, opened.status AS open_status
+			FROM (SELECT t.source_id, MAX(j.id) AS latest_id,
+				MAX(CASE WHEN j.status IN (%s,%s,%s,%s,%s) THEN j.id END) AS open_id
+				FROM {$targets} t JOIN {$jobs} j ON j.target_row_id = t.id
+				WHERE t.target_lang = %s AND t.source_id IN ({$in}) GROUP BY t.source_id) s
+			JOIN {$jobs} latest ON latest.id = s.latest_id
+			LEFT JOIN {$jobs} opened ON opened.id = s.open_id";
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, self::PENDING, self::RUNNING, self::RETRY, self::RECONCILE, self::CONFLICT, SiteStatus::TARGET_SLUG, ...$ids ), ARRAY_A );
+		return array_column( $rows ?: array(), null, 'source_id' );
+	}
+
 	/** Reserve an execution directly in RUNNING. A concurrent queue consumer never sees it pending. */
 	public static function start_direct( int $target_id, string $hash, string $fingerprint, int $user_id, string $kind ): ?array {
 		global $wpdb;

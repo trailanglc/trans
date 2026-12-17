@@ -108,7 +108,7 @@ final class Proposals {
 	 * @param list<int> $job_ids
 	 * @return array<int, array<string, mixed>>
 	 */
-	public static function map_for_job_ids( array $job_ids ): array {
+	public static function map_for_job_ids( array $job_ids, bool $summary_only = false ): array {
 		$ids = array();
 		foreach ( $job_ids as $id ) {
 			$id = (int) $id;
@@ -123,9 +123,10 @@ final class Proposals {
 		global $wpdb;
 
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		$columns = $summary_only ? 'id, job_id, status' : '*';
 		$rows         = $wpdb->get_results(
 			$wpdb->prepare(
-				'SELECT * FROM ' . Schema::proposals_table() . " WHERE job_id IN ({$placeholders}) ORDER BY id DESC",
+				"SELECT {$columns} FROM " . Schema::proposals_table() . " WHERE job_id IN ({$placeholders}) ORDER BY id DESC",
 				...$ids
 			),
 			ARRAY_A
@@ -139,7 +140,7 @@ final class Proposals {
 			if ( $jid <= 0 || isset( $out[ $jid ] ) ) {
 				continue;
 			}
-			$hydrated = self::hydrate( $row );
+			$hydrated = $summary_only ? $row : self::hydrate( $row );
 			if ( is_array( $hydrated ) ) {
 				$out[ $jid ] = $hydrated;
 			}

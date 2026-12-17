@@ -570,7 +570,7 @@ final class Settings {
 		echo '<button type="submit" class="button" form="trans-check-connection">' . esc_html__( 'Kiểm tra kết nối', 'trans' ) . '</button>';
 		echo '</div>';
 		echo '<p id="trans-connection-detail" class="description">' . esc_html( $view['detail'] ) . '</p>';
-		echo '<p class="description">' . esc_html__( 'Kiểm tra dùng cấu hình đã lưu.', 'trans' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'Hiển thị kết quả lần kiểm tra gần nhất với cấu hình đã lưu.', 'trans' ) . '</p>';
 		if ( is_string( $flash ) && '' !== $flash ) {
 			delete_transient( self::notice_key() );
 			echo '<p class="trans-note" role="status">' . esc_html( $flash ) . '</p>';
@@ -608,7 +608,14 @@ final class Settings {
 	 * @return array{state: string, title: string, detail: string}
 	 */
 	private static function connection_view(): array {
-		$block = Credentials::sending_block();
+		$block = Credentials::configuration_block();
+		if ( null !== $block && 'provider_blocked' === $block['code'] ) {
+			return array(
+				'state'  => 'error',
+				'title'  => __( 'Cấu hình chưa hợp lệ', 'trans' ),
+				'detail' => $block['message'],
+			);
+		}
 		if ( null !== $block && 'provider_off' === $block['code'] ) {
 			return array(
 				'state'  => 'off',

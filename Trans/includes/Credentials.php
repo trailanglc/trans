@@ -156,6 +156,15 @@ final class Credentials {
 	 * @return array{code: string, message: string}|null
 	 */
 	public static function sending_block( bool $requires_model = true ): ?array {
+		return self::provider_block( $requires_model, true );
+	}
+
+	/** Local checks only for displaying settings and accepting jobs. */
+	public static function configuration_block(): ?array {
+		return self::provider_block( true, false );
+	}
+
+	private static function provider_block( bool $requires_model, bool $sending ): ?array {
 		$settings = Settings::stored_values();
 		if ( '' === $settings['base_url'] || ( $requires_model && '' === $settings['model'] ) || ! self::configured() ) {
 			return array(
@@ -174,7 +183,9 @@ final class Credentials {
 			);
 		}
 
-		$decision = EndpointPolicy::assess( $settings['base_url'] );
+		$decision = $sending
+			? EndpointPolicy::assess( $settings['base_url'] )
+			: EndpointPolicy::check_configuration( $settings['base_url'] );
 		if ( ! $decision['ok'] ) {
 			return array(
 				'code'    => 'provider_blocked',

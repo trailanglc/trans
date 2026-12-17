@@ -250,21 +250,16 @@ final class ThemeChromeAdmin {
 			$selected_locs = array( 'primary', 'primary_mobile' );
 		}
 
-		$preview         = get_transient( self::preview_key() );
-		$menu_result     = get_transient( self::result_key( 'menu' ) );
-		$relabel_result  = get_transient( self::result_key( 'relabel' ) );
-		$footer_result   = get_transient( self::result_key( 'footer' ) );
-		$refresh_result  = get_transient( self::result_key( 'refresh' ) );
-		$labels_result   = get_transient( self::result_key( 'labels' ) );
+		$preview         = self::TAB_MENU === $tab ? get_transient( self::preview_key() ) : null;
+		$menu_result     = self::TAB_MENU === $tab ? get_transient( self::result_key( 'menu' ) ) : null;
+		$relabel_result  = self::TAB_MENU === $tab ? get_transient( self::result_key( 'relabel' ) ) : null;
+		$footer_result   = self::TAB_FOOTER === $tab ? get_transient( self::result_key( 'footer' ) ) : null;
+		$refresh_result  = self::TAB_LINKS === $tab ? get_transient( self::result_key( 'refresh' ) ) : null;
+		$labels_result   = self::TAB_LABELS === $tab ? get_transient( self::result_key( 'labels' ) ) : null;
 		$audit_rows      = get_transient( self::result_key( 'audit' ) );
 		$footer_info     = FooterSync::inspect();
 		$locations       = self::display_locations();
 		$all_locations   = MenuSync::locations();
-		$menus           = MenuSync::source_menus();
-		$vi_labels       = ThemeChromeLabels::inspect_vi();
-		$en_labels       = ThemeChromeLabels::get();
-		$label_preview   = ThemeChromeLabels::preview();
-		$cta_report      = ThemeChromeLabels::cta_report();
 		$preview_stale   = self::is_preview_stale( $preview, $source_selected, $selected_locs );
 		$loc_assignment  = self::location_assignment_rows( array_keys( $locations ) );
 
@@ -279,7 +274,7 @@ final class ThemeChromeAdmin {
 
 		if ( self::TAB_MENU === $tab ) {
 			self::render_tab_menu(
-				$menus,
+				MenuSync::source_menus(),
 				$locations,
 				$all_locations,
 				$loc_assignment,
@@ -294,7 +289,12 @@ final class ThemeChromeAdmin {
 		} elseif ( self::TAB_LINKS === $tab ) {
 			self::render_tab_links( $source_selected, $selected_locs, $locations, $audit_rows );
 		} else {
-			self::render_tab_labels( $vi_labels, $en_labels, $label_preview, $cta_report );
+			self::render_tab_labels(
+				ThemeChromeLabels::inspect_vi(),
+				ThemeChromeLabels::get(),
+				ThemeChromeLabels::preview(),
+				ThemeChromeLabels::cta_report()
+			);
 		}
 
 		echo '</div>';

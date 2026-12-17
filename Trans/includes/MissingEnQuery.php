@@ -27,8 +27,7 @@ final class MissingEnQuery {
 	public const STATUS_ERROR            = 'query_error';
 
 	private const PER_PAGE_DEFAULT = 20;
-	private const SCAN_BATCH       = 40;
-	private const SCAN_CAP         = 3000;
+	private const SCAN_BATCH       = 80;
 
 	/** @var list<string> */
 	private const EN_OK_STATUSES = array( 'draft', 'pending', 'private', 'publish', 'future' );
@@ -40,13 +39,15 @@ final class MissingEnQuery {
 	 *     id?: int,
 	 *     page?: int,
 	 *     per_page?: int,
+	 *     lookahead?: bool,
 	 *     user_id?: int
 	 * } $args
 	 * @return array{
 	 *     status: string,
 	 *     message: string,
 	 *     items: list<array<string, mixed>>,
-	 *     total: int,
+	 *     total: int|null,
+	 *     has_more: bool,
 	 *     page: int,
 	 *     per_page: int,
 	 *     slots_free: int,
@@ -66,6 +67,7 @@ final class MissingEnQuery {
 			'message'     => '',
 			'items'       => array(),
 			'total'       => 0,
+			'has_more'    => false,
 			'page'        => $page,
 			'per_page'    => $per_page,
 			'slots_free'  => Queue::slots_free(),
@@ -100,12 +102,13 @@ final class MissingEnQuery {
 		$need_skip = ( $page - 1 ) * $per_page;
 		$items     = array();
 		$total     = 0;
-		$scanned   = 0;
+		$excluded  = array_keys( $blocked );
+		$previous  = 0;
 		$wp_page   = 1;
 		$done      = false;
 
-		while ( ! $done && $scanned < self::SCAN_CAP ) {
-			$batch = self::fetch_vi_batch( $types, $search, $id_opt, $wp_page, self::SCAN_BATCH );
+		while ( ! $done ) {
+			$batch = self::fetch_vi_batch( $types, $search, $id_opt, $wp_page, self::SCAN_BATCH, $excluded );
 			if ( null === $batch ) {
 				$base['status']  = self::STATUS_ERROR;
 				$base['message'] = __( 'Không tải được danh sách. Hãy thử lại.', 'trans' );
@@ -118,14 +121,24 @@ final class MissingEnQuery {
 				break;
 			}
 
+			// Stop if a third-party query filter ignores pagination.
+			if ( $previous === (int) $posts[0]->ID ) {
+				$base['status'] = self::STATUS_ERROR;
+				$base['message'] = __( 'Không thể chuyển trang danh sách nguồn.', 'trans' );
+				return $base;
+			}
+			$previous = (int) $posts[0]->ID;
 			$ids = array();
 			foreach ( $posts as $post ) {
 				$ids[] = (int) $post->ID;
 			}
 			$en_map = self::batch_en_targets( $map, $ids );
+			$targets = array_unique( array_filter( $en_map ) );
+			if ( $targets ) {
+				_prime_post_caches( array_values( $targets ), false, false );
+			}
 
 			foreach ( $posts as $post ) {
-				++$scanned;
 				$id = (int) $post->ID;
 				if ( ! user_can( $user_id, 'edit_post', $id ) ) {
 					continue;
@@ -150,6 +163,12 @@ final class MissingEnQuery {
 				}
 				if ( count( $items ) < $per_page ) {
 					$items[] = $row;
+				} elseif ( ! empty( $args['lookahead'] ) ) {
+					// Only expose pages with an additional eligible result. No estimated totals.
+					$base['items'] = $items;
+					$base['total'] = null;
+					$base['has_more'] = true;
+					return $base;
 				}
 			}
 
@@ -170,6 +189,7 @@ final class MissingEnQuery {
 
 		$base['items'] = $items;
 		$base['total'] = $total;
+		$base['has_more'] = $total > $need_skip + $per_page;
 
 		return $base;
 	}
@@ -193,17 +213,19 @@ final class MissingEnQuery {
 	 * @param list<string> $types
 	 * @return array{posts: list<\WP_Post>, more: bool}|null
 	 */
-	private static function fetch_vi_batch( array $types, string $search, int $id_opt, int $page, int $per_page ): ?array {
+	private static function fetch_vi_batch( array $types, string $search, int $id_opt, int $page, int $per_page, array $excluded ): ?array {
 		$args = array(
 			'post_type'              => $types,
 			'post_status'            => array( 'publish', 'draft', 'private', 'pending', 'future' ),
 			'posts_per_page'         => $per_page,
 			'paged'                  => max( 1, $page ),
-			'orderby'                => 'modified',
+			'orderby'                => array( 'modified' => 'DESC', 'ID' => 'DESC' ),
+			'post__not_in'           => $excluded,
+			'lang'                   => SiteStatus::SOURCE_SLUG,
 			'order'                  => 'DESC',
 			'no_found_rows'          => true,
 			'update_post_meta_cache' => false,
-			'update_post_term_cache' => false,
+			'update_post_term_cache' => true,
 			'perm'                   => 'editable',
 		);
 
@@ -285,12 +307,8 @@ final class MissingEnQuery {
 			)
 		);
 
-		if ( ! is_array( $rows ) ) {
-			if ( '' !== (string) $wpdb->last_error ) {
-				return null;
-			}
-
-			return array();
+		if ( ! is_array( $rows ) || '' !== (string) $wpdb->last_error ) {
+			return null;
 		}
 
 		$out = array();
@@ -326,15 +344,6 @@ final class MissingEnQuery {
 	 * @return array<string, mixed>|null null = ẩn (đã có EN hợp lệ)
 	 */
 	private static function classify_row( \WP_Post $post, ?int $en_id ): ?array {
-		$type_label = self::type_label( $post->post_type );
-		$title      = trim( wp_strip_all_tags( (string) $post->post_title ) );
-		if ( '' === $title ) {
-			$title = __( 'Không có tiêu đề', 'trans' );
-		}
-		$edit = current_user_can( 'edit_post', (int) $post->ID )
-			? (string) get_edit_post_link( (int) $post->ID, 'raw' )
-			: '';
-
 		$selectable  = true;
 		$lock_reason = '';
 
@@ -354,6 +363,15 @@ final class MissingEnQuery {
 				return null;
 			}
 		}
+
+		$type_label = self::type_label( $post->post_type );
+		$title      = trim( wp_strip_all_tags( (string) $post->post_title ) );
+		if ( '' === $title ) {
+			$title = __( 'Không có tiêu đề', 'trans' );
+		}
+		$edit = current_user_can( 'edit_post', (int) $post->ID )
+			? (string) get_edit_post_link( (int) $post->ID, 'raw' )
+			: '';
 
 		return array(
 			'id'          => (int) $post->ID,

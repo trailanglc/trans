@@ -74,38 +74,20 @@ final class Schema {
 
 	public static function migrate(): void {
 		$installed = (int) get_option( self::OPTION, 0 );
-		global $wpdb;
-
-		$jobs = self::jobs_table();
-		if ( $installed >= self::VERSION ) {
-			// Idempotent: bảo đảm cột v8/v9 có mặt kể cả khi lần migrate trước chỉ kịp bump version.
-			self::ensure_column( $jobs, 'requested_by', 'bigint(20) unsigned NULL', 'error_message' );
-			self::ensure_column( $jobs, 'group_id', 'bigint(20) unsigned NULL', 'requested_by' );
-			self::ensure_column( $jobs, 'request_kind', 'varchar(24) NULL', 'group_id' );
-			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-			$groups  = self::queue_groups_table();
-			$charset = $wpdb->get_charset_collate();
-			dbDelta(
-				"CREATE TABLE {$groups} (
-				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-				created_by bigint(20) unsigned NOT NULL,
-				mode varchar(24) NOT NULL,
-				status varchar(24) NOT NULL,
-				waiting int(11) NOT NULL DEFAULT 0,
-				running int(11) NOT NULL DEFAULT 0,
-				done_ok int(11) NOT NULL DEFAULT 0,
-				done_failed int(11) NOT NULL DEFAULT 0,
-				skipped int(11) NOT NULL DEFAULT 0,
-				created_at datetime NOT NULL,
-				updated_at datetime NOT NULL,
-				PRIMARY KEY  (id),
-				KEY status_updated (status,updated_at),
-				KEY created_by_created (created_by,created_at)
-			) {$charset};"
-			);
-
+		if ( $installed > self::VERSION || ( $installed === self::VERSION && (int) get_option( 'trans_schema_verified' ) === self::VERSION ) ) {
 			return;
 		}
+		self::repair();
+	}
+
+	/** Activation or explicit repair. Old installations are verified once. */
+	public static function repair(): void {
+		global $wpdb;
+		if ( (int) get_option( self::OPTION, 0 ) > self::VERSION ) {
+			return;
+		}
+		delete_option( 'trans_schema_verified' );
+		$jobs = self::jobs_table();
 
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
@@ -317,7 +299,17 @@ final class Schema {
 		// v8 → v9: loại yêu cầu lúc enqueue (translate|propose), không suy từ target_id sau khi xong.
 		self::ensure_column( $jobs, 'request_kind', 'varchar(24) NULL', 'group_id' );
 
+		// Never mark a partial installation as verified.
+		foreach ( array( $targets, $jobs, $groups, $cache, $proposals, $batches, $batch_items, $attempts ) as $table ) {
+			$columns = $wpdb->get_col( "SHOW COLUMNS FROM `{$table}`" );
+			if ( empty( $columns )
+				|| ( $jobs === $table && array_diff( array( 'requested_by', 'group_id', 'request_kind' ), $columns ) )
+				|| ( $batches === $table && ! in_array( 'estimate_cursor', $columns, true ) ) ) {
+				return;
+			}
+		}
 		update_option( self::OPTION, self::VERSION, false );
+		update_option( 'trans_schema_verified', self::VERSION, true );
 	}
 
 	private static function ensure_column( string $table, string $column, string $definition, string $after ): void {

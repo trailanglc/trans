@@ -215,6 +215,16 @@ update_option(
 	false
 );
 \Trans\Credentials::save( 'trans-test-key' );
+$dns_calls = 0;
+$dns_probe = static function () use ( &$dns_calls ) {
+	++$dns_calls;
+	return array( '10.0.0.8' );
+};
+add_filter( 'trans_host_addresses', $dns_probe, PHP_INT_MAX );
+trans_api_assert( null === \Trans\Credentials::configuration_block() && 0 === $dns_calls, 'kiểm tra cấu hình không gọi DNS' );
+$dns_block = \Trans\Credentials::sending_block();
+remove_filter( 'trans_host_addresses', $dns_probe, PHP_INT_MAX );
+trans_api_assert( 1 === $dns_calls && 'provider_blocked' === ( $dns_block['code'] ?? '' ), 'kiểm tra trước khi gửi vẫn chặn DNS nội bộ' );
 $stored_key = get_option( \Trans\Credentials::OPTION, null );
 $stored_blob = is_array( $stored_key ) ? (string) wp_json_encode( $stored_key ) : '';
 trans_api_assert( is_array( $stored_key ) && isset( $stored_key['cipher'] ) && ! isset( $stored_key['secret'] ) && ! str_contains( $stored_blob, 'trans-test-key' ), 'key trong database là bản mã' );

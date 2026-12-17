@@ -66,8 +66,20 @@ final class PostAction {
 			}
 		}
 
-		$open = Jobs::open_for_source( (int) $post->ID );
-		$latest = Jobs::latest_for_source( (int) $post->ID );
+		global $wp_query;
+		static $statuses = array();
+		$site = get_current_blog_id();
+		if ( ! array_key_exists( $post->ID, $statuses[ $site ] ?? array() ) ) {
+			$ids = array( $post->ID );
+			foreach ( $wp_query->posts ?? array() as $item ) {
+				if ( $item instanceof \WP_Post ) {
+					$ids[] = $item->ID;
+				}
+			}
+			$statuses[ $site ] = Jobs::list_statuses( $ids ) + array_fill_keys( $ids, null );
+		}
+		$latest = $statuses[ $site ][ $post->ID ];
+		$open   = isset( $latest['open_status'] ) ? array( 'status' => $latest['open_status'] ) : null;
 		if ( is_array( $latest ) && Jobs::FAILED === (string) $latest['status'] ) {
 			$actions['trans_status'] = '<span>' . esc_html( self::failure_label( (string) ( $latest['result_code'] ?? '' ) ) ) . '</span>';
 		}

@@ -23,7 +23,7 @@ final class EndpointPolicy {
 	/**
 	 * @return array{ok: bool, code: string, message: string}
 	 */
-	public static function assess( string $url ): array {
+	public static function check_configuration( string $url ): array {
 		if ( ! Settings::is_valid_base_url( $url ) ) {
 			return self::deny( 'endpoint', __( 'Base URL không hợp lệ nên Trans không gửi request.', 'trans' ) );
 		}
@@ -44,7 +44,18 @@ final class EndpointPolicy {
 			return self::deny( 'endpoint', __( 'Cấu hình mặc định chỉ gửi HTTPS tới host công khai.', 'trans' ) );
 		}
 
-		if ( $allowed ) {
+		return array( 'ok' => true, 'code' => '', 'message' => '' );
+	}
+
+	/** Resolve the host before sending. A local configuration check alone never authorizes HTTP. */
+	public static function assess( string $url ): array {
+		$local = self::check_configuration( $url );
+		if ( ! $local['ok'] ) {
+			return $local;
+		}
+
+		$host = self::host( $url );
+		if ( self::allowlisted( $host ) ) {
 			return array(
 				'ok'      => true,
 				'code'    => '',

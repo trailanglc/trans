@@ -29,6 +29,7 @@ final class Plugin {
 			return;
 		}
 
+		register_activation_hook( TRANS_FILE, array( Schema::class, 'repair' ) );
 		add_action( 'plugins_loaded', array( Schema::class, 'migrate' ), 20 );
 		add_action( 'plugins_loaded', array( Credentials::class, 'protect_stored' ), 21 );
 		add_filter( 'plugin_action_links_' . plugin_basename( TRANS_FILE ), array( self::class, 'plugin_action_links' ) );

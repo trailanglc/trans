@@ -632,6 +632,20 @@ $assert( ! isset( $miss_ids[ $has_en_src ] ), 'missing_hides_has_en' );
 $assert( ! isset( $miss_ids[ $pending_src ] ), 'missing_hides_pending_job' );
 $assert( ! isset( $miss_ids[ $failed_src ] ), 'missing_hides_failed_job' );
 
+$lookahead = array( 's' => $miss_nonce, 'user_id' => $user_id, 'per_page' => 1, 'lookahead' => true );
+$first_page = \Trans\MissingEnQuery::query( $lookahead );
+$next_page = \Trans\MissingEnQuery::query( $lookahead + array( 'page' => 2 ) );
+$assert( $first_page['has_more'] && null === $first_page['total'], 'missing_lookahead_no_fake_count' );
+$assert( array_merge( $first_page['items'], $next_page['items'] ) === array_slice( $miss_list['items'], 0, 2 ), 'missing_pages_match_full_list' );
+$statuses = \Trans\Jobs::list_statuses( array( $pending_src, $failed_src ) );
+foreach ( array( $pending_src, $failed_src ) as $source ) {
+	$assert( ( $statuses[ $source ]['open_status'] ?? null ) === ( \Trans\Jobs::open_for_source( $source )['status'] ?? null ), 'bulk_open_matches_single_' . $source );
+	$assert( ( $statuses[ $source ]['status'] ?? null ) === ( \Trans\Jobs::latest_for_source( $source )['status'] ?? null ), 'bulk_latest_matches_single_' . $source );
+}
+$summary = \Trans\Queue::snapshot();
+$assert( $summary['waiting'] === \Trans\Queue::waiting_count() && $summary['running'] === \Trans\Queue::running_count(), 'combined_queue_counts' );
+$assert( $summary['failed'] === \Trans\Queue::query_failed_open_count()['count'], 'combined_failed_count' );
+
 $retry_fail = \Trans\Enqueue::manual_retry( (int) $fail_q['job_id'], $user_id );
 $assert( in_array( $retry_fail['code'], array( 'queued', 'queued_no_schedule', 'in_progress' ), true ), 'failed_retry_from_queue' );
 
