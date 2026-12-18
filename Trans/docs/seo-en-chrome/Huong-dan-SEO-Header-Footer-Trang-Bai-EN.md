@@ -1,6 +1,6 @@
 # Hướng dẫn triển khai website tiếng Anh với Polylang + Trans
 
-**Tác giả:** [Thạch Thần Thánh](https://t.me/xie_shi) · **Cập nhật:** 18/12/2026 · **Trans:** 0.5.3
+**Tác giả:** [Thạch Thần Thánh](https://t.me/xie_shi) · **Cập nhật:** 18/12/2026 · **Trans:** 0.5.4-rc.2 (staging)
 
 **Dành cho:** quản trị viên WordPress và team SEO. Áp dụng cho Flatsome (theme gốc hoặc child theme), Classic Editor, UX Builder, Rank Math nếu có.
 
@@ -11,7 +11,7 @@
 ## 1. Chuẩn bị
 
 - Sao lưu database và mã nguồn trước khi triển khai, ưu tiên thử trên staging.
-- WordPress 6.8 trở lên, PHP 8.3 trở lên (yêu cầu của Trans 0.5.3).
+- WordPress 6.8 trở lên, PHP 8.3 trở lên (yêu cầu của Trans 0.5.4-rc.2).
 - Có quyền quản trị. Giữ nguyên theme, plugin và cấu trúc permalink của website đang hoạt động. Ghi lại URL trang chủ và vài bài VI để đối chiếu.
 - Chuẩn bị bộ cài Trans mới nhất (ZIP plugin chuẩn, thư mục `Trans/` chứa `trans.php` và các thư mục runtime `includes/`, `assets/`), Base URL, API key, model AI tương thích Chat Completions và JSON mode.
 
@@ -178,7 +178,7 @@ Vào tab **Kiểm tra link** → **Làm mới đích link** nếu vừa có thê
 
 - 🔴 Nhập **Nhãn EN đang chỉnh** cho **Nút 1** và **Nút 2** theo nhãn VI thực tế. Ví dụ Login → Log In; không mặc định nút nào là đăng ký hay đăng nhập.
 - 🔴 Tiêu đề mục lục (Easy TOC nếu có): ví dụ **Table of Contents**.
-- Có thể bấm **Tạo đề xuất dịch** để điền gợi ý → kiểm tra → 🔴 **Lưu nhãn EN**. Chỉ sau khi lưu mới áp dụng cho khách EN.
+- Có thể bấm **Tạo đề xuất dịch** để điền gợi ý → kiểm tra → 🔴 **Lưu nhãn EN**. Chỉ sau khi lưu mới áp dụng cho khách EN. Nếu gợi ý AI sai (ví dụ dịch Đăng nhập thành Input), sửa lại thủ công trước khi lưu; bản đề xuất chưa lưu không thay đổi giao diện khách.
 - Kiểm tra URL từng nút; link nội bộ cần trỏ đúng bản EN công khai, link ngoài giữ đích mong muốn.
 - Trans có hỗ trợ một số nhãn frontend phổ biến (Recent Posts, Categories, Related Posts, Read more…), nhưng chuỗi tùy chỉnh của theme/plugin, widget, popup, form… có thể cần xử lý riêng. Rà desktop/mobile.
 
@@ -194,7 +194,7 @@ Không cần mở từng bài sau khi mọi trang đã dịch.
 
 1. Vào **Trans → Link nội bộ** → kiểm tra **Đã bật tự động đồng bộ** (nếu đang tạm dừng, bấm **Bật tự động**).
 2. 🔴 **Rà soát toàn bộ** để lấy danh sách link cần xử lý; chờ tác vụ chạy nền.
-3. 🔴 **Đồng bộ toàn bộ** để cập nhật link đủ điều kiện; không gọi API dịch. Hệ thống dùng URL EN đã xác nhận qua Polylang, rà cả mô tả danh mục/thẻ được hỗ trợ.
+3. 🔴 **Đồng bộ toàn bộ** để cập nhật link đủ điều kiện; không gọi API dịch. Hệ thống dùng URL EN đã xác nhận qua Polylang, rà cả mô tả danh mục/thẻ được hỗ trợ. Bản 0.5.4-rc.2 nhận diện link HTTP/HTTPS khác giao thức khi cùng hostname và đúng phạm vi website; không tự đổi link sang tên miền khác.
 4. Xem mục cần chú ý và nhật ký: link chưa có EN công khai/không xác định được sẽ giữ nguyên. Dịch hoặc sửa mapping đích, sau đó rà lại.
 5. Nếu chỉ cần sửa một bài Anh, mở bài → **Trans: Rà link nội bộ** → chọn link đúng → **Áp dụng link đã chọn**.
 
