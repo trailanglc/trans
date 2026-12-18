@@ -8,6 +8,7 @@ Plugin hỗ trợ xây dựng phiên bản tiếng Anh cho website WordPress đ�
 - Dịch trực tiếp hoặc xử lý hàng đợi nền; xem lịch sử và nhật ký lỗi.
 - Tạo và cập nhật bản Anh, có thể kiểm tra bản nháp trước khi xuất bản.
 - Cấu hình menu, footer, nhãn CTA, mục lục và một số chuỗi giao diện thường gặp.
+- Chuyển ngôn ngữ VI/EN cho khách qua footer, menu header, nút nổi hoặc shortcode `[trans_language_switcher]`.
 - Rà soát và đồng bộ link nội bộ tới bản Anh đã xác nhận; không tự đoán URL.
 - Dùng ngữ cảnh Rank Math, glossary, bộ nhớ dịch và tùy chọn chất lượng; hỗ trợ giới hạn tốc độ API và retry khi gặp HTTP 429.
 
@@ -41,7 +42,7 @@ Các plugin và theme bên thứ ba không được phân phối trong Trans.
 
 ## Phiên bản và lưu ý
 
-Mã nguồn hiện tại: `0.5.4`. Thông tin gói cài và trạng thái phát hành xem tại [Releases](https://github.com/trailanglc/trans/releases).
+Mã nguồn hiện tại: `0.5.5`. Thông tin gói cài và trạng thái phát hành xem tại [Releases](https://github.com/trailanglc/trans/releases).
 
 - Luôn kiểm tra bản dịch, liên kết và trạng thái SEO trước khi xuất bản. AI có thể dịch sai; Trans không bảo đảm thứ hạng SEO.
 - Không chia sẻ API key; kiểm tra chi phí và chính sách dữ liệu của nhà cung cấp AI.
