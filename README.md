@@ -33,7 +33,8 @@ Các plugin và theme bên thứ ba không được phân phối trong Trans.
 
 ## Tài liệu
 
-- **[Hướng dẫn dành cho đội SEO (Wiki)](Trans/docs/wiki/Home.md):** quy trình đầy đủ có ảnh minh họa, từ cài Polylang đến kiểm tra website tiếng Anh.
+- **[Hướng dẫn dành cho đội SEO (Wiki)](https://github.com/trailanglc/trans/wiki):** quy trình đầy đủ có ảnh minh họa, từ cài Polylang đến kiểm tra website tiếng Anh.
+- [Bản Markdown hướng dẫn SEO](Trans/docs/wiki/Home.md): mã nguồn tài liệu Wiki.
 - [Hướng dẫn cập nhật qua GitHub Releases](Trans/docs/GITHUB-UPDATES.md): dành cho quản trị viên và kỹ thuật.
 - [Đặc tả kỹ thuật](Trans/Trans-Specification.md).
 - [Chính sách dữ liệu và quyền riêng tư](Trans/PRIVACY.md).
