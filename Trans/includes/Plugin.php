@@ -20,6 +20,14 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class Plugin {
 
+	public const DOCS_URL = 'https://github.com/trailanglc/trans/wiki/T%C3%A0i-Li%E1%BB%87u-H%C6%B0%E1%BB%9Bng-D%E1%BA%ABn-C%C3%A0i-%C4%90%E1%BA%B7t-V%C3%A0-S%E1%BB%AD-D%E1%BB%A5ng';
+
+	/** A navigation link only: no remote request during admin rendering. */
+	public static function documentation_link( bool $page_action = false ): string {
+		return '<a' . ( $page_action ? ' class="page-title-action"' : '' ) . ' href="' . esc_url( self::DOCS_URL ) . '" target="_blank" rel="noopener noreferrer">'
+			. esc_html__( 'Hướng dẫn sử dụng', 'trans' ) . '</a>';
+	}
+
 	/**
 	 * Đăng ký hook quản trị khi PHP đủ phiên bản.
 	 */
@@ -150,6 +158,7 @@ final class Plugin {
 			$extra[] = '<a href="' . esc_url( admin_url( 'options-general.php?page=' . ThemeChromeAdmin::PAGE ) ) . '">'
 				. esc_html__( 'Menu & Footer', 'trans' ) . '</a>';
 		}
+		$extra[] = self::documentation_link();
 
 		return array_merge( $extra, $links );
 	}

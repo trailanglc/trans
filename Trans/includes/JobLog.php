@@ -226,7 +226,7 @@ final class JobLog {
 		$sql = 'SELECT * FROM ' . Schema::logs_table() . $where . ' ORDER BY id DESC LIMIT 21 OFFSET %d';
 		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ( $page - 1 ) * 20 ), ARRAY_A );
 		$query_error = $wpdb->last_error;
-		echo '<div class="wrap"><h1>Nhật ký lỗi dịch</h1><p>Lưu 30 ngày · Thời gian UTC · Chỉ quản trị viên xem được.</p>';
+		echo '<div class="wrap"><h1>Nhật ký lỗi dịch</h1>' . Plugin::documentation_link( true ) . '<p>Lưu 30 ngày · Thời gian UTC · Chỉ quản trị viên xem được.</p>';
 		echo '<p><a href="' . esc_url( QueueAdmin::tab_url( QueueAdmin::TAB_QUEUE ) ) . '">← Hàng đợi</a> · <a href="' . esc_url( self::url() ) . '">Tất cả lỗi</a></p>';
 		echo '<form method="get"><input type="hidden" name="page" value="trans-errors"><label>Job <input type="number" min="1" name="job_id" value="' . ( $id ?: '' ) . '"></label> <button class="button">Lọc</button></form>';
 		if ( $query_error ) {

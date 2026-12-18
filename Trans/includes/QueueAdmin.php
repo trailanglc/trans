@@ -910,6 +910,7 @@ final class QueueAdmin {
 		$tab = self::current_tab();
 		echo '<div class="wrap trans-queue-wrap" id="trans-queue-app" data-active-tab="' . esc_attr( $tab ) . '">';
 		echo '<h1>' . esc_html__( 'Hàng đợi dịch', 'trans' ) . '</h1>';
+		echo Plugin::documentation_link( true );
 		self::render_notices();
 		self::render_tabs( $tab );
 		if ( self::TAB_QUEUE === $tab ) {

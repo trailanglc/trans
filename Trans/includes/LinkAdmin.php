@@ -104,6 +104,7 @@ final class LinkAdmin {
 			wp_die( 'Bạn không có quyền.' );
 		}
 		echo '<div class="wrap trans-links"><h1>Link nội bộ</h1>';
+		echo Plugin::documentation_link( true );
 		if ( ! LinkSync::ready() ) {
 			echo '<div class="notice notice-error"><p>Chưa tạo được bảng dữ liệu link nội bộ.</p></div></div>';
 			return;

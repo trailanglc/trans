@@ -33,7 +33,7 @@ Các plugin và theme bên thứ ba không được phân phối trong Trans.
 
 ## Tài liệu
 
-- **[Hướng dẫn dành cho đội SEO (Wiki)](https://github.com/trailanglc/trans/wiki):** quy trình đầy đủ có ảnh minh họa, từ cài Polylang đến kiểm tra website tiếng Anh.
+- **[Hướng dẫn dành cho đội SEO (Wiki)](https://github.com/trailanglc/trans/wiki/T%C3%A0i-Li%E1%BB%87u-H%C6%B0%E1%BB%9Bng-D%E1%BA%ABn-C%C3%A0i-%C4%90%E1%BA%B7t-V%C3%A0-S%E1%BB%AD-D%E1%BB%A5ng):** quy trình đầy đủ có ảnh minh họa, từ cài Polylang đến kiểm tra website tiếng Anh.
 - [Bản Markdown hướng dẫn SEO](Trans/docs/wiki/Home.md): mã nguồn tài liệu Wiki.
 - [Hướng dẫn cập nhật qua GitHub Releases](Trans/docs/GITHUB-UPDATES.md): dành cho quản trị viên và kỹ thuật.
 - [Đặc tả kỹ thuật](Trans/Trans-Specification.md).
@@ -41,7 +41,7 @@ Các plugin và theme bên thứ ba không được phân phối trong Trans.
 
 ## Phiên bản và lưu ý
 
-Mã nguồn hiện tại: `0.5.4-rc.2` (release candidate dành cho staging; commit mã nguồn không đồng nghĩa đã phát hành ZIP trên GitHub Releases).
+Mã nguồn hiện tại: `0.5.4`. Thông tin gói cài và trạng thái phát hành xem tại [Releases](https://github.com/trailanglc/trans/releases).
 
 - Luôn kiểm tra bản dịch, liên kết và trạng thái SEO trước khi xuất bản. AI có thể dịch sai; Trans không bảo đảm thứ hạng SEO.
 - Không chia sẻ API key; kiểm tra chi phí và chính sách dữ liệu của nhà cung cấp AI.

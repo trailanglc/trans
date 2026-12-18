@@ -266,6 +266,7 @@ final class ThemeChromeAdmin {
 		$stale_attr = $preview_stale ? '1' : '0';
 		echo '<div class="wrap trans-chrome-wrap" id="trans-chrome-root" data-preview-stale="' . esc_attr( $stale_attr ) . '">';
 		echo '<h1>' . esc_html__( 'Trans — Menu & Footer', 'trans' ) . '</h1>';
+		echo Plugin::documentation_link( true );
 
 
 		self::render_summary( $loc_assignment, $footer_info, $audit_rows );

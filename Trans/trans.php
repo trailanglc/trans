@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Trans
  * Description: Dịch nội dung WordPress từ tiếng Việt sang tiếng Anh với Polylang và AI; hỗ trợ hàng đợi, UX Blocks, danh mục, menu, footer và đồng bộ link nội bộ.
- * Version: 0.5.4-rc.2
+ * Version: 0.5.4
  * Update URI: https://github.com/trailanglc/trans
  * Requires at least: 6.8
  * Requires PHP: 8.3
@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TRANS_VERSION', '0.5.4-rc.2' );
+define( 'TRANS_VERSION', '0.5.4' );
 define( 'TRANS_FILE', __FILE__ );
 define( 'TRANS_POLICY_VERSION', 'm3.api.4' );
 

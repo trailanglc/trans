@@ -2,7 +2,7 @@
 Tags: translation, polylang, multilingual, flatsome
 Requires at least: 6.8
 Requires PHP: 8.3
-Stable tag: 0.5.3
+Stable tag: 0.5.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
 
@@ -23,7 +23,7 @@ Trans là plugin độc lập; không phải sản phẩm chính thức của Wo
 4. Cài đặt > Trans: lưu Base URL, API key và model; kiểm tra kết nối.
 5. Dịch danh mục/thẻ trước, sau đó trang/bài/UX Block. Kiểm tra bản dịch, liên kết Polylang và SEO trước khi xuất bản.
 6. Cấu hình Menu & Footer, nhãn giao diện và Link nội bộ. Thử cả desktop và mobile với tài khoản khách.
-7. Sau khi cài bản có updater, chọn kênh trong Cài đặt > Trans, kiểm tra bản mới và cập nhật thủ công trong Plugins khi đã dừng tác vụ nền. Tài liệu đầy đủ có trong repository GitHub.
+7. Sau khi cài bản có updater, chọn kênh trong Cài đặt > Trans, kiểm tra bản mới và cập nhật thủ công trong Plugins khi đã dừng tác vụ nền. Bấm Hướng dẫn sử dụng trong Trans để mở Wiki chính thức.
 
 == Requirements ==
 
@@ -47,6 +47,10 @@ Xem PRIVACY.md về dữ liệu gửi tới AI, chi phí, lưu trữ và vận h
 * Khi chuyển site hoặc đổi WordPress salts, key mã hóa đã lưu có thể không đọc được; cần nhập lại nếu kiểm tra kết nối thất bại.
 
 == Changelog ==
+
+= 0.5.4 =
+* Phát hành chính thức từ RC.2: kiểm tra cập nhật GitHub Releases, nhận diện link nội bộ HTTP/HTTPS cùng hostname và giữ nguyên các kiểm tra phạm vi.
+* Thêm liên kết hướng dẫn sử dụng Wiki ở danh sách plugin và các trang quản trị Trans.
 
 = 0.5.4-rc.2 =
 * Nhận diện nội bộ HTTP/HTTPS cùng hostname ở cổng web mặc định; giữ HTTPS, phạm vi thư mục và kiểm tra HTTP/canonical nghiêm ngặt.

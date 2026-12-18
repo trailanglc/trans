@@ -303,6 +303,7 @@ final class Settings {
 
 		echo '<div class="wrap trans-settings">';
 		echo '<h1>' . esc_html__( 'Trans', 'trans' ) . '</h1>';
+		echo Plugin::documentation_link( true );
 		echo '<div class="trans-layout">';
 		echo '<div class="trans-main">';
 		echo '<form id="trans-settings-form" action="options.php" method="post">';
