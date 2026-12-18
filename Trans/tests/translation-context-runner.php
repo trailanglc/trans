@@ -29,6 +29,7 @@ namespace Trans {
 namespace {
 	if ( PHP_SAPI !== 'cli' || defined( 'ABSPATH' ) ) { exit( 1 ); }
 	define( 'ABSPATH', __DIR__ );
+	define( 'MINUTE_IN_SECONDS', 60 );
 	define( 'TRANS_POLICY_VERSION', 'm3.api.4' );
 	$GLOBALS['options'] = array( 'trans_settings' => array( 'base_url' => 'https://fixture.invalid/v1', 'model' => 'fixture', 'confirmed_host' => 'fixture.invalid' ) );
 	$GLOBALS['meta'] = array( 'rank_math_focus_keyword' => 'Thiết kế giao diện, giao diện, Thiết kế giao diện', 'rank_math_title' => '%title% – %sitename%', 'rank_math_description' => 'Hướng dẫn thiết kế.' );
@@ -40,6 +41,13 @@ namespace {
 	function apply_filters( $name, $value ) { return 'trans_rate_limit_enabled' === $name ? false : $value; }
 	function wp_json_encode( $value, $flags = 0 ) { return json_encode( $value, $flags ); }
 	function get_option( $name, $default = false ) { return $GLOBALS['options'][ $name ] ?? $default; }
+	function get_theme_mod( $name, $default = false ) { return $GLOBALS['theme_mods'][ $name ] ?? $default; }
+	function get_current_user_id() { return 123; }
+	function get_transient( $name ) { return $GLOBALS['transients'][ $name ] ?? false; }
+	function set_transient( $name, $value, $ttl ) { $GLOBALS['transients'][ $name ] = $value; return true; }
+	function delete_transient( $name ) { unset( $GLOBALS['transients'][ $name ] ); }
+	function update_option( $name, $value, $autoload = null ) { $GLOBALS['options'][ $name ] = $value; }
+	function sanitize_text_field( $value ) { return trim( strip_tags( $value ) ); }
 	function get_post_meta( $id, $key, $single ) { return $GLOBALS['meta'][ $key ] ?? ''; }
 	function get_term_meta( $id, $key, $single ) { return get_post_meta( $id, $key, $single ); }
 	function current_time( ...$args ) { return '2026-01-01 00:00:00'; }
@@ -58,6 +66,8 @@ namespace {
 				$text = $segment['draft'];
 				if ( 'bad_review' === $GLOBALS['response_mode'] ) { $text = 'EN: ' . $text; }
 			}
+			if ( 'bad_label' === $GLOBALS['response_mode'] ) { $text .= ' 999'; }
+			if ( 'bad_token' === $GLOBALS['response_mode'] ) { $text = str_replace( '[[t0]]', '', $text ); }
 			$items[] = array( 'id' => $segment['id'], 'text' => $text );
 		}
 		return array( 'body' => json_encode( array( 'choices' => array( array( 'finish_reason' => 'stop', 'message' => array( 'content' => json_encode( array( 'segments' => $items ) ) ) ) ), 'usage' => array( 'prompt_tokens' => 5, 'completion_tokens' => 3 ) ) ) );
@@ -69,7 +79,7 @@ namespace {
 		public function replace( $table, $row, $format ) { $this->cache[ $row['cache_key'] ] = $row['translated']; }
 	}
 	$GLOBALS['wpdb'] = new MemoryDB();
-	foreach ( array( 'Settings', 'Glossary', 'TranslationPrompt', 'TranslationContext', 'SegmentCache', 'ImageAlt', 'CaptionShortcode', 'ClassicHtml', 'FlatsomeShortcodes', 'Segments', 'TranslationQuality', 'JobLog', 'JsonDiagnostic', 'RateLimiter', 'ChatClient', 'Translator' ) as $class ) {
+	foreach ( array( 'Settings', 'Glossary', 'TranslationPrompt', 'TranslationContext', 'SegmentCache', 'ImageAlt', 'CaptionShortcode', 'ClassicHtml', 'FlatsomeShortcodes', 'Segments', 'TranslationQuality', 'JobLog', 'JsonDiagnostic', 'RateLimiter', 'ChatClient', 'Translator', 'InterfaceLabelTranslator', 'ThemeChromeLabels' ) as $class ) {
 		require __DIR__ . '/../includes/' . $class . '.php';
 	}
 
@@ -122,5 +132,42 @@ namespace {
 	$GLOBALS['requests'] = array();
 	$approved = Trans\Translator::translate_fields( $fields, mode: 'live', fresh: true, seo: $seo, kind: 'post' );
 	check( $approved['ok'] && 'User interface design' === $approved['document_context']['preferred_terms'][0]['translation'] && count( $GLOBALS['requests'][0]['data']['segments'] ) === 1, 'approved glossary keyword is reused without its own API segment' );
+	unset( $GLOBALS['options']['trans_glossary'] );
+	$labels = Trans\ThemeChromeLabels::class;
+	$GLOBALS['theme_mods'] = array( 'header_button_1' => 'ĐĂNG KÝ + 58k', 'header_button_2' => 'ĐĂNG NHẬP' );
+	$GLOBALS['options']['ez-toc-settings'] = array( 'heading_text' => 'MỤC LỤC' );
+	$labels::save( array( 'header_button_1' => 'Old CTA', 'header_button_2' => 'Old second', 'toc_heading' => 'Old TOC' ) );
+	$saved = $labels::get();
+	$cache_before = $GLOBALS['wpdb']->cache;
+	$GLOBALS['requests'] = array();
+	$proposal = $labels::suggest();
+	check( $proposal['ok'] && $proposal['preview'] === array( 'header_button_1' => 'Sign Up + 58k', 'header_button_2' => 'Log In', 'toc_heading' => 'Table of Contents' ), 'conventional labels preserve numeric suffix and use proper UI terminology' );
+	check( $proposal['stats']['standard_hits'] === 3 && $proposal['stats']['http_requests'] === 0 && $labels::get() === $saved, 'standard labels avoid API and saved settings stay untouched' );
+	$GLOBALS['theme_mods'] = array( 'header_button_1' => 'Đăng nhập', 'header_button_2' => 'Đăng ký' );
+	$GLOBALS['options']['ez-toc-settings']['heading_text'] = 'Mục lục: %PAGE_TITLE%';
+	$proposal = $labels::suggest();
+	check( $proposal['preview'] === array( 'header_button_1' => 'Log In', 'header_button_2' => 'Sign Up', 'toc_heading' => 'Table of Contents: %PAGE_TITLE%' ), 'buttons follow actual labels, TOC placeholder preserved' );
+	$GLOBALS['theme_mods']['header_button_1'] = 'Nhãn riêng + 58k #Brand';
+	$GLOBALS['options']['ez-toc-settings']['heading_text'] = 'Nhãn riêng + 58k #Brand';
+	$proposal = $labels::suggest();
+	check( $proposal['ok'] && $proposal['stats']['http_requests'] === 1 && $proposal['stats']['cache_hits'] === 0 && str_ends_with( $proposal['preview']['header_button_1'], '+ 58k #Brand' ), 'unknown UI labels request fresh translation and preserve protected identifiers' );
+	$request = $GLOBALS['requests'][0];
+	check( $request['system'] === Trans\TranslationPrompt::INTERFACE_TRANSLATE && array_column( $request['data']['segments'], 'role' ) === array( 'cta_button', 'toc_heading' ), 'same text has distinct UI role and dedicated prompt' );
+	$again = $labels::suggest();
+	check( $again['ok'] && count( $GLOBALS['requests'] ) === 2 && $GLOBALS['wpdb']->cache === $cache_before, 'repeat proposal calls API again and never touches article cache' );
+	$GLOBALS['options']['trans_settings']['quality_mode'] = 'high';
+	$proposal = $labels::suggest();
+	check( $proposal['ok'] && $proposal['stats']['http_requests'] === 2 && end( $GLOBALS['requests'] )['system'] === Trans\TranslationPrompt::INTERFACE_REVIEW, 'high quality uses dedicated UI review and counts requests' );
+	$GLOBALS['options']['trans_settings']['quality_mode'] = 'standard';
+	$GLOBALS['response_mode'] = 'bad_label';
+	$failed = $labels::suggest();
+	check( ! $failed['ok'] && 'label_content_changed' === $failed['code'] && null === $labels::preview() && $labels::get() === $saved, 'invented numbers reject proposal, not saved values' );
+	$GLOBALS['response_mode'] = 'bad_token';
+	$failed = $labels::suggest();
+	check( ! $failed['ok'] && null === $labels::preview() && $labels::get() === $saved, 'missing protected token rejects proposal' );
+	$GLOBALS['response_mode'] = 'ok';
+	$GLOBALS['options']['trans_glossary'] = array( 'entries' => array( array( 'source' => 'Đăng ký', 'target' => 'Register', 'keep' => false ) ) );
+	$proposal = $labels::suggest();
+	check( $proposal['ok'] && in_array( 'Register', array_column( end( $GLOBALS['requests'] )['data']['glossary'], 'translation' ), true ), 'custom glossary takes precedence over standard dictionary' );
 	echo "PASS translation-context-runner\n";
 }

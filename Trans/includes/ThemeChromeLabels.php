@@ -118,48 +118,42 @@ final class ThemeChromeLabels {
 	 */
 	public static function suggest(): array {
 		$current = self::get();
-		$vi_button_1 = self::raw_theme_mod( 'header_button_1', '' );
-		$vi_button_2 = self::raw_theme_mod( 'header_button_2', '' );
-		$vi_toc      = self::raw_toc_heading();
-
-		$sources = array_values(
-			array_unique(
-				array_filter(
-					array( $vi_button_1, $vi_button_2, $vi_toc ),
-					static fn( string $t ): bool => '' !== trim( $t )
-				)
-			)
-		);
-
-		$result = Translator::translate_plain_texts( $sources, 'interface_label', 'theme_chrome' );
+		self::dismiss_preview();
+		$result = InterfaceLabelTranslator::suggest( array(
+			'header_button_1' => array( 'text' => self::raw_theme_mod( 'header_button_1', '' ), 'role' => 'cta_button' ),
+			'header_button_2' => array( 'text' => self::raw_theme_mod( 'header_button_2', '' ), 'role' => 'cta_button' ),
+			'toc_heading'     => array( 'text' => self::raw_toc_heading(), 'role' => 'toc_heading' ),
+		) );
+		$stats = $result['stats'];
+		$metrics = sprintf( __( 'API: %1$d request · Cache hit: %2$d · Thuật ngữ chuẩn: %3$d.', 'trans' ), $stats['http_requests'], $stats['cache_hits'], $stats['standard_hits'] );
+		if ( $stats['fake_hits'] > 0 ) {
+			$metrics .= ' ' . __( 'Đang dùng provider kiểm thử.', 'trans' );
+		}
 		if ( ! $result['ok'] ) {
 			return array(
 				'ok'      => false,
 				'code'    => (string) $result['code'],
-				'message' => (string) $result['message'],
+				'message' => (string) $result['message'] . ' ' . $metrics,
 				'labels'  => $current,
 				'preview' => array(),
+				'stats'   => $stats,
 			);
 		}
 
-		$map      = is_array( $result['texts'] ) ? $result['texts'] : array();
-		$defaults = self::draft_defaults();
-		$preview  = array(
-			'header_button_1' => self::map_or_fallback( $vi_button_1, $map, $defaults['header_button_1'] ),
-			'header_button_2' => self::map_or_fallback( $vi_button_2, $map, $defaults['header_button_2'] ),
-			'toc_heading'     => self::preserve_toc_placeholders(
-				$vi_toc,
-				self::sanitize_toc( self::map_or_fallback( $vi_toc, $map, $defaults['toc_heading'] ) )
-			),
-		);
+		$preview = $result['texts'];
+		$preview['toc_heading'] = self::sanitize_toc( $preview['toc_heading'] );
+		if ( '' === $preview['toc_heading'] ) {
+			$preview['toc_heading'] = self::TOC_DEFAULT_EN;
+		}
 		set_transient( self::preview_key(), $preview, 30 * MINUTE_IN_SECONDS );
 
 		return array(
 			'ok'      => true,
 			'code'    => 'preview',
-			'message' => __( 'Đã tạo đề xuất (chưa lưu). Chỉnh ô bên dưới rồi bấm Lưu nhãn EN.', 'trans' ),
+			'message' => __( 'Đã tạo đề xuất (chưa lưu). Chỉnh ô bên dưới rồi bấm Lưu nhãn EN.', 'trans' ) . ' ' . $metrics,
 			'labels'  => $current,
 			'preview' => $preview,
+			'stats'   => $stats,
 		);
 	}
 
@@ -417,17 +411,6 @@ final class ThemeChromeLabels {
 		return self::as_string( $value );
 	}
 
-	/**
-	 * @param array<string, string> $map
-	 */
-	private static function map_or_fallback( string $vi, array $map, string $fallback ): string {
-		if ( '' !== $vi && isset( $map[ $vi ] ) && '' !== trim( (string) $map[ $vi ] ) ) {
-			return sanitize_text_field( (string) $map[ $vi ] );
-		}
-
-		return $fallback;
-	}
-
 	private static function preserve_toc_placeholders( string $source, string $target ): string {
 		foreach ( array( '%PAGE_TITLE%', '%PAGE_NAME%' ) as $token ) {
 			if ( str_contains( $source, $token ) && ! str_contains( $target, $token ) ) {
@@ -461,6 +444,6 @@ final class ThemeChromeLabels {
 	}
 
 	private static function preview_key(): string {
-		return 'trans_chrome_label_preview_' . get_current_user_id();
+		return 'trans_chrome_label_preview_v2_' . get_current_user_id();
 	}
 }

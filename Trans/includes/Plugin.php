@@ -25,7 +25,7 @@ final class Plugin {
 	/** A navigation link only: no remote request during admin rendering. */
 	public static function documentation_link( bool $page_action = false ): string {
 		return '<a' . ( $page_action ? ' class="page-title-action"' : '' ) . ' href="' . esc_url( self::DOCS_URL ) . '" target="_blank" rel="noopener noreferrer">'
-			. esc_html__( 'Hướng dẫn sử dụng', 'trans' ) . '</a>';
+			. esc_html__( 'Tài liệu', 'trans' ) . '</a>';
 	}
 
 	/**
@@ -49,6 +49,7 @@ final class Plugin {
 		add_action( 'plugins_loaded', array( Schema::class, 'migrate' ), 20 );
 		add_action( 'plugins_loaded', array( Credentials::class, 'protect_stored' ), 21 );
 		add_filter( 'plugin_action_links_' . plugin_basename( TRANS_FILE ), array( self::class, 'plugin_action_links' ) );
+		add_filter( 'plugin_row_meta', array( self::class, 'plugin_row_meta' ), 10, 2 );
 		add_action( 'admin_menu', array( QueueAdmin::class, 'register_menu' ) );
 		add_action( 'admin_menu', array( Settings::class, 'register_page' ) );
 		add_action( 'admin_menu', array( ThemeChromeAdmin::class, 'register_page' ) );
@@ -158,9 +159,15 @@ final class Plugin {
 			$extra[] = '<a href="' . esc_url( admin_url( 'options-general.php?page=' . ThemeChromeAdmin::PAGE ) ) . '">'
 				. esc_html__( 'Menu & Footer', 'trans' ) . '</a>';
 		}
-		$extra[] = self::documentation_link();
-
 		return array_merge( $extra, $links );
+	}
+
+	/** Add the documentation to Trans's description column only. */
+	public static function plugin_row_meta( array $links, string $plugin_file ): array {
+		if ( plugin_basename( TRANS_FILE ) === $plugin_file ) {
+			$links[] = self::documentation_link();
+		}
+		return $links;
 	}
 
 	/**

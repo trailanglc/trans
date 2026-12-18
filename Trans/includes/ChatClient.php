@@ -88,7 +88,7 @@ final class ChatClient {
 	 *     requests: int
 	 * }
 	 */
-	public static function translate( array $segments, array $glossary, array $document = array(), array $drafts = array() ): array {
+	public static function translate( array $segments, array $glossary, array $document = array(), array $drafts = array(), bool $interface_labels = false ): array {
 		$settings = Settings::stored_values();
 		$outbound = array();
 		foreach ( $segments as $segment ) {
@@ -106,7 +106,9 @@ final class ChatClient {
 			'messages' => array(
 				array(
 					'role'    => 'system',
-					'content' => $drafts ? TranslationPrompt::REVIEW : TranslationPrompt::TRANSLATE,
+					'content' => $interface_labels
+						? ( $drafts ? TranslationPrompt::INTERFACE_REVIEW : TranslationPrompt::INTERFACE_TRANSLATE )
+						: ( $drafts ? TranslationPrompt::REVIEW : TranslationPrompt::TRANSLATE ),
 				),
 				array(
 					'role'    => 'user',
@@ -150,7 +152,7 @@ final class ChatClient {
 		// until the caller validates the final result.
 		if ( ! $drafts && 'high' === ( $settings['quality_mode'] ?? 'standard' )
 			&& TranslationQuality::check_resolved( $segments, $parsed )['ok'] ) {
-			$review = self::translate( $segments, $glossary, $document, $parsed );
+			$review = self::translate( $segments, $glossary, $document, $parsed, $interface_labels );
 			$review['prompt_tokens'] += $result['prompt_tokens'];
 			$review['completion_tokens'] += $result['completion_tokens'];
 			$review['requests'] += $result['requests'];

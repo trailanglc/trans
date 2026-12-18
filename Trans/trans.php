@@ -49,6 +49,7 @@ require_once __DIR__ . '/includes/Segments.php';
 require_once __DIR__ . '/includes/RateLimiter.php';
 require_once __DIR__ . '/includes/ChatClient.php';
 require_once __DIR__ . '/includes/Translator.php';
+require_once __DIR__ . '/includes/InterfaceLabelTranslator.php';
 require_once __DIR__ . '/includes/RankMath.php';
 require_once __DIR__ . '/includes/Languages.php';
 require_once __DIR__ . '/includes/Jobs.php';
