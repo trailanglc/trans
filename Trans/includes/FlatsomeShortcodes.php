@@ -78,6 +78,7 @@ final class FlatsomeShortcodes {
 		'divider',
 		'blog_posts',
 		'follow',
+		'trans_language_switcher',
 	);
 
 	/** @var list<string> */
@@ -98,7 +99,7 @@ final class FlatsomeShortcodes {
 	 * @return list<string>
 	 */
 	public static function supported_tags(): array {
-		$tags = array_values( array_unique( array_merge( array_keys( self::TEXT_ATTRS ), self::WRAPPERS, array( 'block', 'title', 'button' ) ) ) );
+		$tags = array_values( array_unique( array_merge( array_keys( self::TEXT_ATTRS ), self::WRAPPERS, array( 'block', 'title', 'button', 'trans_language_switcher' ) ) ) );
 		sort( $tags );
 
 		return $tags;
@@ -266,7 +267,7 @@ final class FlatsomeShortcodes {
 			return array( 'tokens' => array( array( 'kind' => 'raw', 'value' => $open_tag ) ), 'length' => strlen( $open_tag ) );
 		}
 
-		if ( 'block' === $lower ) {
+		if ( in_array( $lower, array( 'block', 'trans_language_switcher' ), true ) ) {
 			return array(
 				'tokens' => array(
 					array(

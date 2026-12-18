@@ -176,5 +176,8 @@ namespace {
 	$options['home'] = 'http://mixed.test/shop';
 	check( EnNav::local_url( 'https://mixed.test/outside/', true ) === null, 'mixed scheme cannot escape subdirectory' );
 	check( EnNav::local_url( 'https://mixed.test/shop/', true ) !== null, 'mixed scheme within subdirectory accepted' );
+	$native_language = (object) array( 'ID' => '42-vi', 'url' => 'http://mixed.test/vi-post/', 'classes' => array( 'lang-item', 'lang-item-vi' ) );
+	check( EnNav::resolve_menu_item( $native_language )['status'] === EnNav::STATUS_SWITCHER, 'Polylang generated language menu item is not remapped to EN' );
 	exit( $failures ? 1 : 0 );
+
 }

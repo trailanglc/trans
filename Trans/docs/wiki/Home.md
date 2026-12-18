@@ -1,6 +1,6 @@
 # Hướng dẫn triển khai website tiếng Anh với Polylang + Trans
 
-**Tác giả:** [Thạch Thần Thánh](https://t.me/xie_shi) · **Cập nhật:** 18/12/2026 · **Trans:** 0.5.4
+**Tác giả:** [Thạch Thần Thánh](https://t.me/xie_shi) · **Cập nhật:** 18/12/2026 · **Trans:** 0.5.5
 
 **Dành cho:** quản trị viên WordPress và team SEO. Áp dụng cho Flatsome (theme gốc hoặc child theme), Classic Editor, UX Builder, Rank Math nếu có.
 
@@ -11,7 +11,7 @@
 ## 1. Chuẩn bị
 
 - Sao lưu database và mã nguồn trước khi triển khai, ưu tiên thử trên staging.
-- WordPress 6.8 trở lên, PHP 8.3 trở lên (yêu cầu của Trans 0.5.4).
+- WordPress 6.8 trở lên, PHP 8.3 trở lên (yêu cầu của Trans 0.5.5).
 - Có quyền quản trị. Giữ nguyên theme, plugin và cấu trúc permalink của website đang hoạt động. Ghi lại URL trang chủ và vài bài VI để đối chiếu.
 - Chuẩn bị bộ cài Trans mới nhất (ZIP plugin chuẩn, thư mục `Trans/` chứa `trans.php` và các thư mục runtime `includes/`, `assets/`), Base URL, API key, model AI tương thích Chat Completions và JSON mode.
 
@@ -65,7 +65,7 @@ Nếu đang nâng cấp Trans, dùng gói đúng phiên bản và chọn thay th
 
 ### 3.2. Kết nối AI
 
-Vào **Cài đặt → Trans** (`/wp-admin/options-general.php?page=trans`). Nút **Hướng dẫn sử dụng** ở đầu trang mở Wiki chính thức trong tab mới.
+Vào **Cài đặt → Trans** (`/wp-admin/options-general.php?page=trans`). Nút **Tài liệu** ở đầu trang mở Wiki chính thức trong tab mới.
 
 | Mục | Giá trị / thao tác |
 |---|---|
@@ -186,7 +186,9 @@ Vào tab **Kiểm tra link** → **Làm mới đích link** nếu vừa có thê
 
 - **Languages → Translations** (String translations): tìm tên website, tagline, tiêu đề widget và chuỗi theme/plugin đã đăng ký → nhập bản English → lưu. Chỉ dịch những chuỗi cần thay đổi theo ngôn ngữ.
 - **Giao diện → Widgets**: nếu widget có lựa chọn ngôn ngữ, cấu hình nội dung riêng cho VI và EN. Với form, popup, thông báo cookie hoặc banner, dùng tùy chọn đa ngôn ngữ của plugin tương ứng; nếu không hỗ trợ, nhờ kỹ thuật bổ sung adapter.
-- Nếu cần nút chuyển VI/EN, thêm **Language switcher** của Polylang tại **Giao diện → Menu** vào menu phù hợp (nếu có), kiểm tra cả hai chiều trên trang đã có bản dịch.
+- **Cài đặt → Trans Menu & Footer → Chuyển ngôn ngữ**: mặc định hiện ở cuối trang khi đã cấu hình đủ VI và EN. Chọn Footer, Menu header (có thể chọn vị trí menu chính/mobile), Nút nổi hoặc Chỉ dùng shortcode; chọn danh sách ngang, xổ xuống hoặc mã VI/EN và bật/tắt cờ.
+- Muốn tự đặt nút trong UX Block, widget hoặc nội dung, tắt hiển thị tự động và chèn `[trans_language_switcher]`. Có thể tùy chỉnh `[trans_language_switcher style="dropdown" flags="yes"]` hoặc `[trans_language_switcher style="compact" flags="no"]`.
+- Plugin ưu tiên nút Polylang trong menu đã render; không cần gắn thêm nếu đã có. Kiểm tra khách ở cả hai ngôn ngữ, desktop/mobile và trang chưa có bản dịch (ngôn ngữ còn thiếu không thể bấm). Xóa cache trang sau khi đổi vị trí, hoặc sau khi xuất bản bản dịch nếu cache chưa cập nhật.
 
 ## 8. Đồng bộ link nội bộ sau khi có thêm bản Anh
 

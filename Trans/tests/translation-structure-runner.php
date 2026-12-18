@@ -69,6 +69,9 @@ check( $out['ok'] && $out['text'] === '<img data-title=\'example alt="other"\' s
 check( ImageAlt::translate_tag( '<img alt=Photo src=x>', static fn( $s ) => 'Picture' ) === '<img alt="Picture" src=x>', 'unquoted alt safely translated' );
 check( ImageAlt::translate_tag( '<img title=\'alt="x"\' src="x">', static fn( $s ) => 'No' ) === '<img title=\'alt="x"\' src="x">', 'absent alt not invented' );
 check( FlatsomeShortcodes::translate( '[title text="Test"]', static fn( $s ) => 'A "quote"' ) === '[title text="A &quot;quote&quot;"]', 'classic/fake path escapes attribute' );
+$switcher = '[trans_language_switcher style="dropdown" flags="yes"]';
+FlatsomeShortcodes::reset_warnings();
+check( FlatsomeShortcodes::translate( $switcher, static fn( $s ) => 'Unexpected' ) === $switcher && FlatsomeShortcodes::warnings() === array(), 'language switcher shortcode preserved without AI or warning' );
 foreach ( array( 'Brand', '#hashtag', 'mail@example.test', 'Already English' ) as $plain ) {
 	check( TranslationQuality::check_segment( array( 'text' => $plain ), $plain )['ok'], 'unchanged allowed: ' . $plain );
 }

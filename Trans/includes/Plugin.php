@@ -86,6 +86,7 @@ final class Plugin {
 		add_action( 'admin_post_trans_chrome_refresh_links', array( ThemeChromeAdmin::class, 'handle_refresh_links' ) );
 		add_action( 'admin_post_trans_chrome_audit_links', array( ThemeChromeAdmin::class, 'handle_audit_links' ) );
 		add_action( 'admin_post_trans_chrome_save_labels', array( ThemeChromeAdmin::class, 'handle_save_labels' ) );
+		add_action( 'admin_post_trans_chrome_save_language_switcher', array( ThemeChromeAdmin::class, 'handle_save_language_switcher' ) );
 		add_action( 'admin_post_trans_chrome_suggest_labels', array( ThemeChromeAdmin::class, 'handle_suggest_labels' ) );
 		add_action( 'admin_post_trans_chrome_dismiss_labels_preview', array( ThemeChromeAdmin::class, 'handle_dismiss_labels_preview' ) );
 		add_action( 'admin_post_trans_en_link_preview', array( EnLinkScan::class, 'handle_preview' ) );
@@ -107,6 +108,7 @@ final class Plugin {
 
 		Updater::register();
 		MenuFrontend::register();
+		LanguageSwitcher::register();
 		FooterSync::register();
 		ThemeChromeLabels::register();
 		FrontendLabels::register();

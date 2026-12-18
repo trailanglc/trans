@@ -26,6 +26,7 @@ final class ThemeChromeAdmin {
 	public const TAB_FOOTER = 'footer';
 	public const TAB_LINKS  = 'links';
 	public const TAB_LABELS = 'labels';
+	public const TAB_LANGUAGE = 'language';
 
 	public static function register_page(): void {
 		add_options_page(
@@ -237,12 +238,61 @@ final class ThemeChromeAdmin {
 		);
 	}
 
+	public static function handle_save_language_switcher(): void {
+		self::authorize( 'trans_chrome_save_language_switcher' );
+		$input = isset( $_POST['switcher'] ) && is_array( $_POST['switcher'] ) ? wp_unslash( $_POST['switcher'] ) : array();
+		$config = LanguageSwitcher::normalize( $input );
+		$config['locations'] = array_values( array_intersect( $config['locations'], array_keys( get_registered_nav_menus() ) ) );
+		if ( $config !== LanguageSwitcher::settings() ) {
+			update_option( LanguageSwitcher::OPTION, $config, true );
+			do_action( 'litespeed_purge_all' );
+		}
+		self::redirect( self::TAB_LANGUAGE, array( 'trans_chrome' => 'language_saved' ) );
+	}
+
+	private static function render_tab_language(): void {
+		$config = LanguageSwitcher::settings();
+		if ( isset( $_GET['trans_chrome'] ) && 'language_saved' === $_GET['trans_chrome'] ) {
+			echo '<div class="notice notice-success"><p>' . esc_html__( 'Đã lưu cấu hình chuyển ngôn ngữ.', 'trans' ) . '</p></div>';
+		}
+		if ( ! function_exists( 'pll_the_languages' ) ) {
+			echo '<div class="notice notice-warning"><p>' . esc_html__( 'Cần bật Polylang và cấu hình tiếng Việt, tiếng Anh.', 'trans' ) . '</p></div>';
+		}
+		echo '<div class="trans-chrome-panel"><h2>' . esc_html__( 'Chuyển ngôn ngữ cho khách', 'trans' ) . '</h2><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		wp_nonce_field( 'trans_chrome_save_language_switcher' );
+		echo '<input type="hidden" name="action" value="trans_chrome_save_language_switcher">';
+		echo '<p><label><input type="checkbox" name="switcher[enabled]" value="1" ' . checked( $config['enabled'], true, false ) . '> ' . esc_html__( 'Hiển thị tự động', 'trans' ) . '</label></p>';
+		echo '<fieldset><legend><strong>' . esc_html__( 'Vị trí', 'trans' ) . '</strong></legend>';
+		foreach ( array( 'footer' => 'Cuối trang / Footer (mặc định)', 'header' => 'Menu header', 'floating' => 'Nút nổi góc màn hình', 'manual' => 'Chỉ dùng shortcode' ) as $value => $label ) {
+			echo '<p><label><input type="radio" name="switcher[position]" value="' . esc_attr( $value ) . '" ' . checked( $config['position'], $value, false ) . '> ' . esc_html__( $label, 'trans' ) . '</label></p>';
+		}
+		echo '</fieldset><fieldset><legend><strong>' . esc_html__( 'Vị trí menu header (tùy chọn)', 'trans' ) . '</strong></legend><p class="description">' . esc_html__( 'Không chọn: tự nhận diện menu chính/mobile. Nếu không có menu phù hợp, hiện ở cuối trang.', 'trans' ) . '</p>';
+		foreach ( get_registered_nav_menus() as $value => $label ) {
+			echo '<p><label><input type="checkbox" name="switcher[locations][]" value="' . esc_attr( $value ) . '" ' . checked( in_array( $value, $config['locations'], true ), true, false ) . '> ' . esc_html( $label ) . '</label></p>';
+		}
+		echo '</fieldset><fieldset><legend><strong>' . esc_html__( 'Kiểu hiển thị', 'trans' ) . '</strong></legend>';
+		foreach ( array( 'inline' => 'Danh sách ngang', 'dropdown' => 'Menu xổ xuống', 'compact' => 'Mã VI / EN' ) as $value => $label ) {
+			echo '<p><label><input type="radio" name="switcher[style]" value="' . esc_attr( $value ) . '" ' . checked( $config['style'], $value, false ) . '> ' . esc_html__( $label, 'trans' ) . '</label></p>';
+		}
+		echo '</fieldset><p><label><input type="checkbox" name="switcher[flags]" value="1" ' . checked( $config['flags'], true, false ) . '> ' . esc_html__( 'Hiển thị quốc kỳ', 'trans' ) . '</label></p>';
+		submit_button( __( 'Lưu cấu hình', 'trans' ) );
+		echo '</form></div><div class="trans-chrome-panel"><h2>Shortcode</h2><p><code>[trans_language_switcher]</code></p><p><code>[trans_language_switcher style="dropdown" flags="yes"]</code></p><p><code>[trans_language_switcher style="compact" flags="no"]</code></p><p>' . esc_html__( 'Chèn shortcode vào UX Block, widget hoặc nội dung. Tắt hiển thị tự động hoặc chọn Chỉ dùng shortcode nếu muốn tự bố trí. Shortcode vẫn hoạt động khi tắt tự động. Link chưa có bản dịch công khai sẽ không bấm được.', 'trans' ) . '</p><p>' . esc_html__( 'Nếu website có cache trang, xóa cache sau khi thay đổi bố cục hoặc vị trí. Menu Polylang hiện có được ưu tiên.', 'trans' ) . '</p></div>';
+	}
+
 	public static function render(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'Bạn không có quyền xem trang này.', 'trans' ) );
 		}
 
 		$tab             = self::current_tab();
+		if ( self::TAB_LANGUAGE === $tab ) {
+			echo '<div class="wrap trans-chrome-wrap" id="trans-chrome-root"><h1>' . esc_html__( 'Trans — Menu & Footer', 'trans' ) . '</h1>';
+			echo Plugin::documentation_link( true );
+			self::render_tabs( $tab, 0, array() );
+			self::render_tab_language();
+			echo '</div>';
+			return;
+		}
 		$source_selected = isset( $_GET['source_menu'] ) ? absint( wp_unslash( $_GET['source_menu'] ) ) : 0;
 		$loc_query       = isset( $_GET['locations'] ) ? sanitize_text_field( (string) wp_unslash( $_GET['locations'] ) ) : '';
 		$selected_locs   = array_values( array_filter( array_map( 'sanitize_key', explode( ',', $loc_query ) ) ) );
@@ -345,6 +395,7 @@ final class ThemeChromeAdmin {
 			self::TAB_FOOTER => __( 'Footer', 'trans' ),
 			self::TAB_LINKS  => __( 'Kiểm tra link', 'trans' ),
 			self::TAB_LABELS => __( 'Nhãn giao diện', 'trans' ),
+			self::TAB_LANGUAGE => __( 'Chuyển ngôn ngữ', 'trans' ),
 		);
 		$base = array(
 			'page'        => self::PAGE,
@@ -1339,7 +1390,7 @@ final class ThemeChromeAdmin {
 
 	private static function current_tab(): string {
 		$raw = isset( $_GET['trans_tab'] ) ? sanitize_key( (string) wp_unslash( $_GET['trans_tab'] ) ) : '';
-		$allowed = array( self::TAB_MENU, self::TAB_FOOTER, self::TAB_LINKS, self::TAB_LABELS );
+		$allowed = array( self::TAB_MENU, self::TAB_FOOTER, self::TAB_LINKS, self::TAB_LABELS, self::TAB_LANGUAGE );
 		if ( in_array( $raw, $allowed, true ) ) {
 			return $raw;
 		}

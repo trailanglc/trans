@@ -62,6 +62,7 @@ REGEX;
 			if ( preg_match( '/^<a\s/i', $tag ) ) {
 				$html = new \WP_HTML_Tag_Processor( $tag );
 				if ( $html->next_tag( 'A' ) ) {
+					if ( $html->has_class( 'trans-language-link' ) ) { return $tag; }
 					$url = $html->get_attribute( 'href' );
 					if ( is_string( $url ) ) {
 						$next = $visit( $url );

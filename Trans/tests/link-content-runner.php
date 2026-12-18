@@ -104,3 +104,8 @@ $assert( str_contains( $after['content'], 'link="https://mixed.test/english/"' )
 $assert( str_contains( $after['content'], 'href="https://other.test/"' ), 'external link untouched' );
 $repeat = LinkContent::scan( $after['content'], array( LinkSync::class, 'resolve' ), true );
 $assert( empty( $repeat['changes'] ) && $repeat['content'] === $after['content'], 'mixed scheme scan is idempotent' );
+
+// A language switcher link is deliberately permitted to point back to VI.
+$language = '<a class="trans-language-link" href="http://localhost:8080/">Tiếng Việt</a>';
+$assert( EnNav::rewrite_html( $language, array( 'strip_missing' => true ) )['content'] === $language, 'rendered language link is exempt from footer rewrite' );
+$assert( LinkContent::scan( $language, $resolve, true )['content'] === $language, 'rendered language link is exempt from link sync' );

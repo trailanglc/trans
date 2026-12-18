@@ -1,0 +1,21 @@
+.trans-language-switcher { font-size: .875rem; line-height: 1.5; display: inline-block; max-width: 100%; color: inherit; }
+.trans-language-switcher .trans-language-list { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: center; list-style: none; padding: 0; margin: 0; }
+.trans-language-switcher .trans-language-list > li { margin: 0; padding: 0; list-style: none; }
+.trans-language-switcher a, .trans-language-switcher .trans-language-list span[lang], .trans-language-switcher summary { display: inline-flex; gap: .35rem; align-items: center; color: inherit; padding: .3rem .4rem; font: inherit; text-transform: none; white-space: nowrap; }
+.trans-language-switcher a { text-decoration: underline; text-underline-offset: .2em; }
+.trans-language-switcher a:focus-visible, .trans-language-switcher summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.trans-language-switcher [aria-current] { font-weight: 700; }
+.trans-language-switcher [aria-disabled] { opacity: .55; cursor: default; }
+.trans-language-switcher img { width: 20px; height: 14px; object-fit: contain; display: inline-block; vertical-align: middle; }
+.trans-language-dropdown { position: relative; }
+.trans-language-dropdown summary { cursor: pointer; }
+.trans-language-dropdown summary::after { content: '▾'; margin-inline-start: .2em; }
+.trans-language-dropdown[open] > summary::after { content: '▴'; }
+.trans-language-dropdown .trans-language-list { position: absolute; z-index: 20; min-width: max-content; inset-inline-end: 0; top: 100%; display: flex; flex-direction: column; align-items: stretch; padding: .35rem; background: #fff; color: #202124; border: 1px solid #d5d7da; border-radius: 6px; box-shadow: 0 3px 12px #0002; }
+.trans-language-auto { display: flex; justify-content: center; padding: .6rem 1rem; }
+.trans-language-auto .trans-language-dropdown .trans-language-list { top: auto; bottom: 100%; }
+.trans-language-position-floating { position: fixed; inset-inline-end: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); z-index: 100; background: #fff; color: #202124; border: 1px solid #d5d7da; border-radius: 8px; box-shadow: 0 2px 12px #0002; padding: .2rem .4rem; max-width: calc(100vw - 2rem); }
+.trans-language-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+.trans-language-menu-item { display: inline-flex; align-items: center; }
+
+.trans-language-dropdown:not([open]) > .trans-language-list { display: none; }

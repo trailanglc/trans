@@ -246,7 +246,7 @@ final class MenuFrontend {
 			if ( ! is_object( $item ) ) {
 				continue;
 			}
-			$by_id[ (int) $item->ID ] = $index;
+			$by_id[ (string) $item->ID ] = $index;
 		}
 
 		$children = array();
@@ -254,8 +254,8 @@ final class MenuFrontend {
 			if ( ! is_object( $item ) ) {
 				continue;
 			}
-			$parent = (int) ( $item->menu_item_parent ?? 0 );
-			if ( $parent > 0 ) {
+			$parent = (string) ( $item->menu_item_parent ?? 0 );
+			if ( '' !== $parent && '0' !== $parent ) {
 				$children[ $parent ][] = $index;
 			}
 		}
@@ -265,7 +265,7 @@ final class MenuFrontend {
 			if ( ! is_object( $item ) ) {
 				continue;
 			}
-			$id       = (int) $item->ID;
+			$id       = (string) $item->ID;
 			$res      = $resolved[ $index ] ?? array( 'usable' => false, 'status' => EnNav::STATUS_MISSING );
 			$status   = (string) ( $res['status'] ?? '' );
 			$pass_thru = in_array(
@@ -313,7 +313,7 @@ final class MenuFrontend {
 				if ( ! is_object( $item ) || isset( $keep[ $index ] ) ) {
 					continue;
 				}
-				$id = (int) $item->ID;
+				$id = (string) $item->ID;
 				foreach ( $children[ $id ] ?? array() as $ci ) {
 					if ( isset( $keep[ $ci ] ) ) {
 						$keep[ $index ] = true;
@@ -332,8 +332,8 @@ final class MenuFrontend {
 			if ( ! is_object( $item ) || ! isset( $keep[ $index ] ) ) {
 				continue;
 			}
-			$parent = (int) ( $item->menu_item_parent ?? 0 );
-			if ( $parent > 0 ) {
+			$parent = (string) ( $item->menu_item_parent ?? 0 );
+			if ( '' !== $parent && '0' !== $parent ) {
 				$pindex = $by_id[ $parent ] ?? null;
 				if ( null === $pindex || ! isset( $keep[ $pindex ] ) ) {
 					continue;

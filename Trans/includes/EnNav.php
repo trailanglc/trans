@@ -617,6 +617,11 @@ final class EnNav {
 		$updated = preg_replace_callback(
 			'/<a\b([^>]*?)href=("|\')(.*?)\2([^>]*)>(.*?)<\/a>/is',
 			static function ( array $matches ) use ( &$pending, $strip_missing ): string {
+				// Language navigation is intentionally allowed to leave the current language.
+				if ( str_contains( $matches[1] . $matches[4], 'trans-language-link' ) ) {
+					$tag = new \WP_HTML_Tag_Processor( $matches[0] );
+					if ( $tag->next_tag( 'A' ) && $tag->has_class( 'trans-language-link' ) ) { return $matches[0]; }
+				}
 				$url      = html_entity_decode( $matches[3], ENT_QUOTES );
 				$inner    = $matches[5];
 				$resolved = self::resolve_url( $url );
@@ -862,7 +867,7 @@ final class EnNav {
 
 	public static function is_switcher_item( object $item ): bool {
 		$url = (string) ( $item->url ?? '' );
-		if ( '#pll_switcher' === $url ) {
+		if ( '#pll_switcher' === $url || array_intersect( (array) ( $item->classes ?? array() ), array( 'lang-item', 'polylang-item', 'pll-parent-menu-item' ) ) ) {
 			return true;
 		}
 		$pll = get_post_meta( (int) ( $item->ID ?? 0 ), '_pll_menu_item', true );
