@@ -25,8 +25,11 @@ function esc_attr( $value ) { return htmlspecialchars( $value, ENT_QUOTES | ENT_
 function esc_url( $value ) { return esc_attr( $value ); }
 function wp_parse_url( $value, $component = -1 ) { return parse_url( $value, $component ); }
 function trailingslashit( $value ) { return rtrim( $value, '/' ) . '/'; }
-function get_option( $key ) { return 'http://localhost:8080'; }
+function get_option( $key ) { return $GLOBALS['fixture_home'] ?? 'http://localhost:8080'; }
+function pll_home_url( $lang ) { return rtrim( get_option( 'home' ), '/' ) . ( 'en' === $lang ? '/english/' : '/' ); }
+function url_to_postid( $url ) { return 0; }
 function home_url( $path = '/' ) { return 'http://localhost:8080' . $path; }
+require_once dirname( __DIR__ ) . '/includes/SiteStatus.php';
 require_once dirname( __DIR__ ) . '/includes/EnNav.php';
 require_once dirname( __DIR__ ) . '/includes/LinkContent.php';
 require_once dirname( __DIR__ ) . '/includes/LinkSync.php';
@@ -89,3 +92,15 @@ $local = new ReflectionMethod( LinkSync::class, 'local' );
 foreach ( array( '/vi' => true, 'http://localhost:8080/vi' => true, 'http://localhost:8081/vi' => false, 'http://other.test/vi' => false, 'http://user@localhost:8080/vi' => false, '//evil.test/vi' => false, 'javascript:alert(1)' => false, '/bad\\url' => false, '/x y' => false, 'relative/path' => false ) as $url => $expected ) {
 	$assert( $expected === $local->invoke( null, $url ), 'scope ' . $url );
 }
+
+// Actual parser + site-wide resolver: mixed scheme links may be indexed and rewritten.
+$GLOBALS['fixture_home'] = 'http://mixed.test';
+$mixed = '<a href="https://mixed.test/?ref=one#top">Home</a> [button link="https://mixed.test/"] <a href="https://other.test/">External</a>';
+$preview = LinkContent::scan( $mixed, array( LinkSync::class, 'resolve' ), false );
+$assert( 2 === count( $preview['links'] ) && $mixed === $preview['content'], 'mixed-scheme links indexed without changing content in preview' );
+$after = LinkContent::scan( $mixed, array( LinkSync::class, 'resolve' ), true );
+$assert( str_contains( $after['content'], 'href="https://mixed.test/english/?ref=one#top"' ), 'mixed anchor rewritten to confirmed EN home with HTTPS preserved' );
+$assert( str_contains( $after['content'], 'link="https://mixed.test/english/"' ), 'mixed shortcode rewritten with HTTPS preserved' );
+$assert( str_contains( $after['content'], 'href="https://other.test/"' ), 'external link untouched' );
+$repeat = LinkContent::scan( $after['content'], array( LinkSync::class, 'resolve' ), true );
+$assert( empty( $repeat['changes'] ) && $repeat['content'] === $after['content'], 'mixed scheme scan is idempotent' );

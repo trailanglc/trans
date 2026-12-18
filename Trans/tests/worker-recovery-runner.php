@@ -2,6 +2,10 @@
 /** Offline worker policy and claim-fencing regression. SQL execution is tested separately in m1-runner. */
 declare(strict_types=1);
 namespace Trans {
+	final class RateLimiter {
+		public static int $cooldown = 0;
+		public static function cooldown_remaining(): int { return self::$cooldown; }
+	}
 	final class JobLog {
 		public static array $notes = array();
 		public static function note( array $fields ): void { self::$notes = array_replace( self::$notes, $fields ); }
@@ -39,6 +43,9 @@ namespace {
 	foreach ( array( 0 => 60, 1 => 120, 2 => 240, 3 => 0, 4 => 0 ) as $attempt => $expected ) {
 		check( $delay->invoke( null, array_replace( $job, array( 'auto_retries' => $attempt ) ), 'rate_limit' ) === $expected, 'rate-limit backoff ' . $attempt );
 	}
+	\Trans\RateLimiter::$cooldown = 95;
+	check( 95 === $delay->invoke( null, $job, 'rate_limit' ), 'provider cooldown extends retry backoff' );
+	\Trans\RateLimiter::$cooldown = 0;
 	foreach ( array( 'timeout', 'server', 'invalid_json', 'auth', 'placeholder_changed', 'lost_claim' ) as $code ) {
 		check( 0 === $delay->invoke( null, $job, $code ), 'no queue-level automatic retry: ' . $code );
 	}

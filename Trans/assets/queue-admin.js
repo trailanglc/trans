@@ -676,6 +676,7 @@
 			var id = params.get('job_id');
 			if (retries.has(id)) return;
 			retries.add(id);
+			var originalLabel = link.textContent;
 			link.textContent = 'Đang gửi…';
 			link.setAttribute('aria-disabled', 'true');
 			fetch(cfg.ajaxUrl, { method: 'POST', credentials: 'same-origin', body: params })
@@ -694,7 +695,7 @@
 				})
 				.catch(function (error) {
 					link.removeAttribute('aria-disabled');
-					link.textContent = i18n.retry || 'Thử lại';
+					link.textContent = originalLabel;
 					setPollError(error instanceof SyntaxError ? i18n.enqueueError : error.message);
 				})
 				.finally(function () { retries.delete(id); });

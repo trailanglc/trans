@@ -413,11 +413,11 @@ final class LinkSync {
 				$res['url'] = '';
 			}
 		}
-		return $res;
+		return EnNav::preserve_link_transport( $res, $url );
 	}
 
 	private static function local( string $url ): bool {
-		return null !== EnNav::local_url( $url );
+		return null !== EnNav::local_url( $url, true );
 	}
 
 	private static function identity( string $type, int $id ): ?array {

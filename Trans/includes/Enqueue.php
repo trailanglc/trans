@@ -49,7 +49,11 @@ final class Enqueue {
 
 		$map    = Languages::resolve();
 		$linked = $map->translation( $post_id, SiteStatus::TARGET_SLUG );
-		if ( null !== $linked && get_post( $linked ) ) {
+		if ( null !== $linked ) {
+			$target_post = get_post( $linked );
+			if ( ! $target_post || 'trash' === $target_post->post_status ) {
+				return self::result( 'review_required', __( 'Bản Anh đang trong thùng rác hoặc liên kết không còn hợp lệ. Hãy kiểm tra Polylang, khôi phục hoặc xóa hẳn bản Anh trước khi tạo lại.', 'trans' ), 0, $linked );
+			}
 			return self::result( 'linked', __( 'Bản tiếng Anh đã có. Dùng “Tạo đề xuất cập nhật bản Anh” khi nguồn đổi.', 'trans' ), 0, $linked, Jobs::COMPLETED );
 		}
 
@@ -464,8 +468,12 @@ final class Enqueue {
 			$job = Jobs::job( $job_id ) ?? $job;
 		}
 
+		if ( Jobs::can_recreate_completed( $job, $target ) ) {
+			return self::attempt( $source_id, $user_id );
+		}
+
 		if ( ! Jobs::is_manual_retryable( $job ) ) {
-			return self::result( 'not_retryable', __( 'Chỉ thử lại được job đã kết thúc lỗi.', 'trans' ), $job_id, 0, (string) $job['status'] );
+			return self::result( 'not_retryable', __( 'Chỉ thử lại job đã kết thúc lỗi hoặc tạo lại khi bản Anh đã bị xóa hẳn.', 'trans' ), $job_id, 0, (string) $job['status'] );
 		}
 
 		$map    = Languages::resolve();
@@ -621,6 +629,13 @@ final class Enqueue {
 			QueueGroups::sync_counters( $group_id );
 		}
 
+		if ( ! $reopen_terminal && Jobs::COMPLETED === $job['status'] ) {
+			$linked_now = Languages::resolve()->translation( (int) $post->ID, SiteStatus::TARGET_SLUG );
+			if ( ! $linked_now || ! get_post( $linked_now ) || 'trash' === get_post_status( $linked_now ) ) {
+				return self::result( 'review_required', __( 'Job cũ đã hoàn thành nhưng chưa xác nhận được bản Anh đã xóa hẳn. Kiểm tra liên kết Polylang trước khi tạo lại.', 'trans' ), (int) $job['id'] );
+			}
+		}
+
 		$code = Jobs::COMPLETED === $job['status']
 			? 'linked'
 			: ( in_array( (string) $job['status'], array( Jobs::PENDING, Jobs::RETRY ), true ) ? 'queued' : 'in_progress' );
@@ -651,7 +666,7 @@ final class Enqueue {
 			$code,
 			$message,
 			(int) $job['id'],
-			$linked > 0 ? $linked : (int) ( $target['target_id'] ?? 0 ),
+			$linked > 0 ? $linked : ( ( ! empty( $target['target_id'] ) && get_post( (int) $target['target_id'] ) ) ? (int) $target['target_id'] : 0 ),
 			(string) $job['status']
 		);
 	}
@@ -692,10 +707,14 @@ final class Enqueue {
 		}
 
 		if ( QueueGroups::MODE_MISSING === $mode ) {
-			if ( null !== $linked && get_post( $linked ) ) {
+			if ( null !== $linked ) {
+				$linked_post = get_post( $linked );
+				$blocked = ! $linked_post || 'trash' === $linked_post->post_status;
 				return array_merge( $base, array(
-					'code'    => 'already_translated',
-					'message' => __( 'Đã có bản tiếng Anh.', 'trans' ),
+					'code'    => $blocked ? 'review_required' : 'already_translated',
+					'message' => $blocked
+						? __( 'Bản Anh đang trong thùng rác hoặc liên kết không hợp lệ. Kiểm tra trước khi tạo lại.', 'trans' )
+						: __( 'Đã có bản tiếng Anh.', 'trans' ),
 				) );
 			}
 

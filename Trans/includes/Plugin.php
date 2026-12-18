@@ -36,6 +36,8 @@ final class Plugin {
 		} );
 		add_action( 'wp_scheduled_delete', array( JobLog::class, 'prune' ) );
 		register_activation_hook( TRANS_FILE, array( Schema::class, 'repair' ) );
+		register_deactivation_hook( TRANS_FILE, array( self::class, 'deactivate' ) );
+		add_action( 'admin_init', array( self::class, 'privacy_policy_content' ) );
 		add_action( 'plugins_loaded', array( Schema::class, 'migrate' ), 20 );
 		add_action( 'plugins_loaded', array( Credentials::class, 'protect_stored' ), 21 );
 		add_filter( 'plugin_action_links_' . plugin_basename( TRANS_FILE ), array( self::class, 'plugin_action_links' ) );
@@ -94,6 +96,7 @@ final class Plugin {
 		// Repair a lost single event even if the previous worker died before its finally block.
 		add_action( LinkSync::WATCHDOG, array( Queue::class, 'schedule_if_needed' ), 5 );
 
+		Updater::register();
 		MenuFrontend::register();
 		FooterSync::register();
 		ThemeChromeLabels::register();
@@ -111,6 +114,22 @@ final class Plugin {
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			Cli::register();
 		}
+	}
+
+	/** Stop future queue events; keep jobs, content and credentials for reactivation. */
+	public static function deactivate(): void {
+		wp_clear_scheduled_hook( Queue::CRON_HOOK );
+	}
+
+	/** Suggested text for the site operator to adapt, not a published policy. */
+	public static function privacy_policy_content(): void {
+		if ( ! function_exists( 'wp_add_privacy_policy_content' ) ) {
+			return;
+		}
+		$text = '<p>' . esc_html__( 'Trans gửi các đoạn nội dung được chọn dịch (có thể gồm tiêu đề, mô tả, văn bản, nhãn giao diện, thuật ngữ và ngữ cảnh SEO) cùng thông tin xác thực API tới nhà cung cấp AI do quản trị viên cấu hình. Kiểm tra kết nối và tải danh sách model cũng liên hệ nhà cung cấp. Chính sách lưu trữ và xử lý dữ liệu bên ngoài phụ thuộc vào dịch vụ được chọn.', 'trans' ) . '</p>';
+		$text .= '<p>' . esc_html__( 'Website lưu bản dịch, đề xuất, cache, cấu hình và nhật ký công việc để quản lý bản dịch. Nhật ký lỗi dịch và nhật ký link có thời hạn dọn định kỳ 30 ngày khi cron hoạt động; dữ liệu khác không tự xóa theo thời hạn này. Quản trị viên có thể xóa API key đã lưu trong Cài đặt → Trans. Tắt hoặc gỡ Trans không tự xóa bản dịch và dữ liệu đã lưu.', 'trans' ) . '</p>';
+		$text .= '<p>' . esc_html__( 'Kiểm tra cập nhật Trans dùng GitHub Releases công khai và gửi thông tin HTTP/IP thông thường; không gửi API key AI hay nội dung dịch.', 'trans' ) . '</p>';
+		wp_add_privacy_policy_content( 'Trans', $text );
 	}
 
 	/**

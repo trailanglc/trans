@@ -23,8 +23,9 @@ final class SegmentCache {
 	/** @var list<string> */
 	private static array $written = array();
 
-	public static function key( string $role, string $context, string $text ): string {
-		$model = Settings::stored_values()['model'];
+	public static function key( string $role, string $context, string $text, array $document = array(), string $paragraph = '' ): string {
+		$settings = Settings::stored_values();
+		$model = $settings['model'];
 		// Tách namespace fake/live để bản dịch thật không làm hỏng test FakeProvider và ngược lại.
 		$mode  = FakeProvider::enabled() ? 'fake' : 'live';
 
@@ -43,6 +44,11 @@ final class SegmentCache {
 					$mode,
 					defined( 'TRANS_POLICY_VERSION' ) ? (string) TRANS_POLICY_VERSION : '',
 					Glossary::PROMPT,
+					TranslationPrompt::fingerprint(),
+					$settings['base_url'],
+					$settings['quality_mode'] ?? 'standard',
+					(string) wp_json_encode( $document ),
+					$paragraph,
 				)
 			)
 		);

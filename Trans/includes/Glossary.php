@@ -161,8 +161,9 @@ final class Glossary {
 	 * @param array<string, string>                $translated
 	 * @return list<string>
 	 */
-	public static function warnings( array $segments, array $translated ): array {
+	public static function warnings( array $segments, array $translated, ?array $entries = null ): array {
 		$notes = array();
+		$entries = $entries ?? self::entries();
 		foreach ( $segments as $segment ) {
 			$source_plain = self::visible( (string) $segment['text'] );
 			$output       = $translated[ $segment['id'] ] ?? null;
@@ -170,7 +171,7 @@ final class Glossary {
 				continue;
 			}
 			$output_plain = self::visible( $output );
-			foreach ( self::entries() as $entry ) {
+			foreach ( $entries as $entry ) {
 				if ( ! self::contains_source( $source_plain, $entry['source'] ) ) {
 					continue;
 				}
@@ -213,14 +214,8 @@ final class Glossary {
 	}
 
 	private static function contains_source( string $plain, string $source ): bool {
-		if ( str_contains( $plain, $source ) ) {
-			return true;
-		}
-		if ( 1 === preg_match( '/[^\x20-\x7E]/', $source ) ) {
-			return false;
-		}
-
-		return str_contains( strtolower( $plain ), strtolower( $source ) );
+		// Vietnamese headings often differ only by case from the stored term.
+		return '' !== $source && 1 === preg_match( '/' . preg_quote( $source, '/' ) . '/iu', $plain );
 	}
 
 	private static function has_variant( string $translated, string $target ): bool {

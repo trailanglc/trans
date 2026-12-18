@@ -359,7 +359,7 @@ final class BatchEstimate {
 			'tokens_out' => 0,
 		);
 		if ( BatchItems::ACTION_SKIP !== $action ) {
-			$est = self::estimate_post( $post );
+			$est = self::estimate_post( $post, BatchItems::ACTION_PROPOSE === $action );
 		}
 
 		return array(
@@ -377,27 +377,36 @@ final class BatchEstimate {
 	/**
 	 * @return array{segments: int, cache_hits: int, tokens_in: int, tokens_out: int}
 	 */
-	private static function estimate_post( \WP_Post $post ): array {
-		$segments = Segments::collect(
-			(string) $post->post_title,
-			(string) $post->post_excerpt,
-			(string) $post->post_content
-		);
-		$hits  = 0;
-		$chars = 0;
+	private static function estimate_post( \WP_Post $post, bool $fresh = false ): array {
+		$fields = array( 'title' => (string) $post->post_title, 'excerpt' => (string) $post->post_excerpt, 'content' => (string) $post->post_content );
+		$segments = array_merge( Segments::collect( $fields['title'], $fields['excerpt'], $fields['content'] ), ImageAlt::collect_media_segments( $post )['segments'] );
+		$document = TranslationContext::document( $segments, TranslationContext::rank_math( (int) $post->ID ), (string) $post->post_type );
+		$mode = FakeProvider::enabled() ? Translator::MODE_FAKE : Translator::MODE_LIVE;
+		$keywords = Translator::resolve_keywords( $document, $mode, $fresh, true );
+		$hits = $keywords['hits'];
+		$miss_chars = 0;
+		$local_context_chars = 0;
 		foreach ( $segments as $segment ) {
-			$chars += strlen( (string) $segment['text'] );
-			$key    = SegmentCache::key( (string) $segment['role'], (string) $segment['context'], (string) $segment['text'] );
-			if ( null !== SegmentCache::get( $key ) ) {
+			$length = strlen( (string) $segment['text'] );
+			$cached = ! $fresh && $keywords['ok'] ? SegmentCache::get( TranslationContext::cache_key( $segment, $keywords['document'] ) ) : null;
+			if ( is_string( $cached ) && TranslationQuality::check_segment( $segment, $cached, $mode )['ok'] ) {
 				++$hits;
+			} else {
+				$miss_chars += $length;
+				$local_context_chars += strlen( (string) $segment['context'] ) + strlen( (string) ( $segment['paragraph_context'] ?? '' ) ) + 32;
 			}
 		}
-		$seg_count = count( $segments );
-		// Rank Math không còn trong estimate (SEO tay).
-
-		$miss       = max( 0, $seg_count - $hits );
-		$tokens_in  = (int) ceil( $chars / 4 );
-		$tokens_out = (int) ceil( $miss * ( $chars / max( 1, $seg_count ) ) / 4 );
+		$seg_count = count( $segments ) + $keywords['count'];
+		$keyword_chars = strlen( implode( ' ', $document['keywords'] ) );
+		$miss_chars += $keywords['count'] > $keywords['hits'] ? $keyword_chars : 0;
+		$context_chars = strlen( (string) wp_json_encode( $document, JSON_UNESCAPED_UNICODE ) ) + strlen( TranslationPrompt::TRANSLATE );
+		// Approximate context overhead (at least one request if cache misses).
+		$tokens_in = $miss_chars > 0 ? (int) ceil( ( $miss_chars + $local_context_chars + max( 1, (int) ceil( ( $miss_chars + $local_context_chars ) / 3000 ) ) * $context_chars ) / 4 ) : 0;
+		$tokens_out = (int) ceil( $miss_chars / 4 );
+		if ( 'high' === ( Settings::stored_values()['quality_mode'] ?? 'standard' ) ) {
+			$tokens_in = 2 * $tokens_in + $tokens_out;
+			$tokens_out *= 2;
+		}
 
 		return array(
 			'segments'   => $seg_count,

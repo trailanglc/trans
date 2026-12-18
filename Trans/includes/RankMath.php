@@ -45,7 +45,7 @@ final class RankMath {
 	 *     warnings: list<string>
 	 * }
 	 */
-	public static function translate_for_post( int $source_id, bool $term = false, bool $fresh = false, ?string $mode = null ): array {
+	public static function translate_for_post( int $source_id, bool $term = false, bool $fresh = false, ?string $mode = null, array $document = array() ): array {
 		$mode = $mode ?? ( FakeProvider::enabled() ? Translator::MODE_FAKE : Translator::MODE_LIVE );
 		$fields = array();
 		foreach ( self::KEYS as $key ) {
@@ -80,7 +80,7 @@ final class RankMath {
 		$seen     = array();
 		$hits     = 0;
 		foreach ( $batch as $segment ) {
-			$cache_key = SegmentCache::key( $segment['role'], $segment['context'], $segment['text'] );
+			$cache_key = TranslationContext::cache_key( $segment, $document );
 			if ( isset( $seen[ $cache_key ] ) ) {
 				++$hits;
 				if ( isset( $seen[ $cache_key ]['cached'] ) ) {
@@ -114,7 +114,7 @@ final class RankMath {
 				}
 			} else {
 				$glossary = Glossary::relevant( $pending );
-				$result   = ChatClient::translate( $pending, $glossary );
+				$result   = ChatClient::translate( $pending, $glossary, $document );
 				$prompt     = $result['prompt_tokens'];
 				$completion = $result['completion_tokens'];
 				$requests   = $result['requests'];
@@ -162,6 +162,19 @@ final class RankMath {
 			$restored = Segments::restore( $resolved[ $id ], $batch[ $index ]['placeholders'] );
 			if ( null === $restored ) {
 				return self::fail( 'placeholder_changed', __( 'Placeholder SEO bị đổi sau dịch.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
+			}
+			if ( 'rank_math_focus_keyword' === $key && ! empty( $document['preferred_terms'] ) ) {
+				$map = array_column( $document['preferred_terms'], 'translation', 'source' );
+				$keywords = array_map( 'trim', explode( ',', $fields[ $key ] ) );
+				$mapped = array();
+				foreach ( $keywords as $keyword ) {
+					if ( ! isset( $map[ $keyword ] ) ) { $mapped = array(); break; }
+					$mapped[] = $map[ $keyword ];
+				}
+				if ( $mapped ) {
+					$consistent = implode( ', ', $mapped );
+					if ( TranslationQuality::check_segment( array( 'text' => $fields[ $key ] ), $consistent, $mode )['ok'] ) { $restored = $consistent; }
+				}
 			}
 			$values[ $key ] = $restored;
 			++$index;

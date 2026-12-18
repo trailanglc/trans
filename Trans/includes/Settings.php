@@ -40,6 +40,11 @@ final class Settings {
 			'base_url'       => '',
 			'model'          => '',
 			'confirmed_host' => '',
+			'rank_math_context' => true,
+			'quality_mode' => 'standard',
+			'rate_limit_enabled' => true,
+			'rate_limit_rpm' => 30,
+			'rate_limit_gap' => 1.5,
 		);
 	}
 
@@ -187,10 +192,27 @@ final class Settings {
 			}
 		}
 
+		if ( array_key_exists( 'rank_math_context', $input ) ) { $next['rank_math_context'] = '1' === (string) $input['rank_math_context']; }
+		if ( isset( $input['quality_mode'] ) && in_array( $input['quality_mode'], array( 'standard', 'high' ), true ) ) { $next['quality_mode'] = $input['quality_mode']; }
+		if ( array_key_exists( 'rate_limit_enabled', $input ) ) { $next['rate_limit_enabled'] = ! empty( $input['rate_limit_enabled'] ); }
+		foreach ( array( 'rate_limit_rpm' => array( 1, 600 ), 'rate_limit_gap' => array( 0, 60 ) ) as $field => $bounds ) {
+			if ( ! array_key_exists( $field, $input ) ) { continue; }
+			$v = $input[$field];
+			if ( ! is_numeric( $v ) || (float) $v < $bounds[0] || (float) $v > $bounds[1] || ( 'rate_limit_rpm' === $field && floor( (float) $v ) !== (float) $v ) ) {
+				add_settings_error( self::OPTION, 'trans_invalid_rate', __( 'Giới hạn API không hợp lệ; giữ giá trị cũ.', 'trans' ) );
+				continue;
+			}
+			$next[$field] = 'rate_limit_rpm' === $field ? (int) $v : round( (float) $v, 1 );
+		}
 		return array(
 			'base_url'       => $next['base_url'],
 			'model'          => $next['model'],
 			'confirmed_host' => $next['confirmed_host'],
+			'rank_math_context' => $next['rank_math_context'],
+			'quality_mode' => $next['quality_mode'],
+			'rate_limit_enabled' => $next['rate_limit_enabled'],
+			'rate_limit_rpm' => $next['rate_limit_rpm'],
+			'rate_limit_gap' => $next['rate_limit_gap'],
 		);
 	}
 
@@ -289,6 +311,7 @@ final class Settings {
 		echo '<section class="trans-card" aria-labelledby="trans-ai-heading">';
 		echo '<h2 id="trans-ai-heading">' . esc_html__( 'Kết nối AI', 'trans' ) . '</h2>';
 		self::render_notices( $groups['ai'] );
+		echo '<p class="trans-note is-warning">' . esc_html__( 'Lưu ý: nội dung được chọn dịch, thuật ngữ và ngữ cảnh SEO (nếu bật) có thể được gửi tới nhà cung cấp AI đã cấu hình. Việc gọi API có thể phát sinh chi phí. Chỉ sử dụng với dữ liệu được phép gửi; kiểm tra bản dịch trước khi xuất bản.', 'trans' ) . '</p>';
 		echo '<div class="trans-field"><label for="trans-base-url">' . esc_html__( 'Base URL', 'trans' ) . '</label>';
 		self::render_base_url_field();
 		echo '</div>';
@@ -307,7 +330,29 @@ final class Settings {
 		echo '<label for="trans-glossary">' . esc_html__( 'Glossary', 'trans' ) . '</label>';
 		self::render_glossary_field();
 		echo '</div></section>';
+		$translation = self::stored_values();
+		echo '<section class="trans-card"><h2>' . esc_html__( 'Chất lượng dịch', 'trans' ) . '</h2>';
+		echo '<input type="hidden" name="trans_settings[rank_math_context]" value="0">';
+		echo '<p><label><input type="checkbox" name="trans_settings[rank_math_context]" value="1" ' . checked( $translation['rank_math_context'], true, false ) . '> ' . esc_html__( 'Dùng Rank Math làm ngữ cảnh dịch (chỉ đọc SEO nguồn)', 'trans' ) . '</label></p>';
+		echo '<p><label for="trans-quality-mode">' . esc_html__( 'Chế độ dịch', 'trans' ) . '</label> <select id="trans-quality-mode" name="trans_settings[quality_mode]">';
+		echo '<option value="standard" ' . selected( $translation['quality_mode'], 'standard', false ) . '>Standard</option>';
+		echo '<option value="high" ' . selected( $translation['quality_mode'], 'high', false ) . '>High Quality</option></select></p>';
+		echo '<p class="description">' . esc_html__( 'High Quality gọi AI thêm một lượt rà soát mỗi nhóm segment chưa có cache. Có thể tốn thêm token và thời gian. Không tự ghi SEO bài viết hoặc dịch lại bản đã xuất bản.', 'trans' ) . '</p></section>';
 
+
+		echo '<section class="trans-card"><h2>' . esc_html__( 'Giới hạn tốc độ API', 'trans' ) . '</h2>';
+		echo '<input type="hidden" name="trans_settings[rate_limit_enabled]" value="0">';
+		echo '<p><label><input type="checkbox" name="trans_settings[rate_limit_enabled]" value="1" ' . checked( $translation['rate_limit_enabled'], true, false ) . '> ' . esc_html__( 'Bật giới hạn và tự lùi khi gặp 429', 'trans' ) . '</label></p>';
+		echo '<p><label for="trans-rate-rpm">' . esc_html__( 'Request tối đa / phút', 'trans' ) . '</label> <input id="trans-rate-rpm" type="number" min="1" max="600" step="1" name="trans_settings[rate_limit_rpm]" value="' . esc_attr( (string) $translation['rate_limit_rpm'] ) . '"></p>';
+		echo '<p><label for="trans-rate-gap">' . esc_html__( 'Khoảng cách tối thiểu (giây)', 'trans' ) . '</label> <input id="trans-rate-gap" type="number" min="0" max="60" step="0.1" name="trans_settings[rate_limit_gap]" value="' . esc_attr( (string) $translation['rate_limit_gap'] ) . '"></p>';
+		echo '<p class="description">' . esc_html__( 'Dùng chung toàn website, gồm worker, dịch trực tiếp, kiểm tra kết nối và tải model. Không chia sẻ giữa các website; không bảo đảm quota token của provider.', 'trans' ) . '</p>';
+		$rate_stats = RateLimiter::snapshot();
+		if ( null !== $rate_stats ) {
+			echo '<p class="description">' . esc_html( sprintf( __( 'Lượt cấp phép gọi API trong 60 giây: %1$d · Tổng HTTP 429 ghi nhận: %2$d', 'trans' ), $rate_stats['minute'], $rate_stats['total_429'] ) ) . '</p>';
+		}
+		$cooldown = RateLimiter::cooldown_remaining();
+		if ( $cooldown > 0 ) { echo '<p class="trans-note is-warning">' . esc_html( sprintf( __( 'API đang tạm nghỉ: khoảng %d giây.', 'trans' ), $cooldown ) ) . '</p>'; }
+		echo '</section>';
 		echo '<div class="trans-actions">';
 		submit_button( __( 'Lưu cấu hình', 'trans' ), 'primary', 'submit', false );
 		if ( $groups['saved'] ) {
@@ -320,10 +365,15 @@ final class Settings {
 
 		echo '<aside class="trans-side">';
 		self::render_connection_card();
+		Updater::render();
 		echo '<section class="trans-card"><h2>' . esc_html__( 'Menu & Footer', 'trans' ) . '</h2>';
 		echo '<p><a class="button" href="' . esc_url( admin_url( 'options-general.php?page=' . ThemeChromeAdmin::PAGE ) ) . '">' . esc_html__( 'Tạo menu / footer tiếng Anh', 'trans' ) . '</a></p>';
 		echo '</section>';
 		self::render_environment( $status );
+		echo '<section class="trans-card"><h2>' . esc_html__( 'Thông tin plugin', 'trans' ) . '</h2>';
+		echo '<p>' . esc_html( sprintf( __( 'Trans %s · GPL-2.0-or-later', 'trans' ), TRANS_VERSION ) ) . '</p>';
+		echo '<p>' . esc_html__( 'Tác giả: Thạch Thần Thánh', 'trans' ) . ' · <a href="https://t.me/xie_shi" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Liên hệ', 'trans' ) . '</a></p>';
+		echo '<p class="description">' . esc_html__( 'Sao lưu trước khi nâng cấp. Tạm dừng worker và chờ tác vụ đang chạy hoàn tất trước khi tắt hoặc thay thế plugin. Thông tin giấy phép và vận hành nằm trong gói cài đặt.', 'trans' ) . '</p></section>';
 		echo '</aside>';
 		echo '</div>';
 		self::render_remote_forms();
@@ -789,6 +839,11 @@ final class Settings {
 			'base_url'       => isset( $stored['base_url'] ) && is_string( $stored['base_url'] ) ? $stored['base_url'] : '',
 			'model'          => isset( $stored['model'] ) && is_string( $stored['model'] ) ? $stored['model'] : '',
 			'confirmed_host' => isset( $stored['confirmed_host'] ) && is_string( $stored['confirmed_host'] ) ? $stored['confirmed_host'] : '',
+			'rank_math_context' => ! array_key_exists( 'rank_math_context', $stored ) || ! empty( $stored['rank_math_context'] ),
+			'quality_mode' => 'high' === ( $stored['quality_mode'] ?? '' ) ? 'high' : 'standard',
+			'rate_limit_enabled' => ! array_key_exists( 'rate_limit_enabled', $stored ) || ! empty( $stored['rate_limit_enabled'] ),
+			'rate_limit_rpm' => max( 1, min( 600, (int) ( $stored['rate_limit_rpm'] ?? 30 ) ) ),
+			'rate_limit_gap' => max( 0.0, min( 60.0, (float) ( $stored['rate_limit_gap'] ?? 1.5 ) ) ),
 		);
 	}
 

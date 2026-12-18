@@ -2,6 +2,12 @@
 /** Standalone regression, no network or DB: php tests/url-audit-runner.php */
 declare(strict_types=1);
 namespace Trans {
+	final class Capabilities { public static function engine_post_types(): array { return array( 'post', 'page', 'blocks' ); } }
+	final class Languages {
+		public static function resolve(): self { return new self(); }
+		public function language( int $id ): ?string { return 10 === $id ? 'vi' : ( 20 === $id ? 'en' : null ); }
+		public function translation( int $id, string $lang ): ?int { return 'en' === $lang ? 20 : 10; }
+	}
 	final class SiteStatus {
 		public const SOURCE_SLUG = 'vi';
 		public const TARGET_SLUG = 'en';
@@ -17,12 +23,42 @@ namespace {
 	function pll_current_language( $field ) { return $GLOBALS['lang']; }
 	function pll_get_post( $id, $language ) { return $language === 'en' ? 2 : 1; }
 	function pll_home_url( $language ) { return $GLOBALS['language_homes'][$language] ?? 'https://example.test/' . ( $language === 'en' ? 'en/' : '' ); }
-	function url_to_postid( $url ) { return 0; }
+	function url_to_postid( $url ) {
+		$GLOBALS['lookup_url'] = $url;
+		if ( ! str_starts_with( $url, 'http://mixed.test/' ) ) { return 0; }
+		return match ( parse_url( $url, PHP_URL_PATH ) ) { '/vi-post/' => 10, '/en/actual-post/' => 20, default => 0 };
+	}
+	class WP_Post {
+		public string $post_type = 'post';
+		public string $post_status = 'publish';
+		public string $post_password = '';
+		public string $post_title = 'Fixture';
+		public function __construct( public int $ID ) {}
+	}
+	class WP_Term {
+		public string $name = 'Fixture category';
+		public string $taxonomy = 'category';
+		public function __construct( public int $term_id ) {}
+	}
+	function get_post( $id ) { return in_array( $id, array( 10, 20 ), true ) ? new WP_Post( $id ) : null; }
+	function get_term( $id, $taxonomy = 'category' ) { return in_array( $id, array( 30, 40 ), true ) ? new WP_Term( $id ) : null; }
+	function get_term_link( $term ) { return 'http://mixed.test/' . ( 30 === $term->term_id ? 'vi-category/' : 'en/actual-category/' ); }
+	function get_taxonomy( $type ) { return (object) array( 'public' => 'category' === $type ); }
+	function pll_get_term_language( $id, $field = 'slug' ) { return 30 === $id ? 'vi' : 'en'; }
+	function pll_get_term( $id, $lang ) { return 'en' === $lang ? 40 : 30; }
 	function untrailingslashit( $value ) { return rtrim( $value, '/' ); }
-	function get_terms( $args ) { return array(); }
+	function get_terms( $args ) {
+		if ( 'category' !== $args['taxonomy'] ) { return array(); }
+		return match ( $args['slug'] ) { 'vi-category' => array( new WP_Term( 30 ) ), 'actual-category' => array( new WP_Term( 40 ) ), default => array() };
+	}
 	function get_post_status( $id ) { return $id === 2 ? $GLOBALS['status'] : 'publish'; }
 	function get_post_field( $field, $id ) { return $id === 2 ? $GLOBALS['password'] : ''; }
-	function get_permalink( $id ) { return pll_home_url( $id === 2 ? 'en' : 'vi' ); }
+	function get_permalink( $id ) {
+		$id = $id instanceof WP_Post ? $id->ID : $id;
+		if ( 20 === $id ) { return 'http://mixed.test/en/actual-post/'; }
+		if ( 10 === $id ) { return 'http://mixed.test/vi-post/'; }
+		return pll_home_url( $id === 2 ? 'en' : 'vi' );
+	}
 	function user_trailingslashit( $url ) { return rtrim( $url, '/' ) . '/'; }
 	function is_admin() { return $GLOBALS['admin']; }
 	function is_front_page() { return $GLOBALS['front']; }
@@ -49,6 +85,7 @@ namespace {
 	function wp_remote_retrieve_header( $response, $key ) { return $response[$key] ?? ''; }
 	require __DIR__ . '/../includes/EnNav.php';
 	require __DIR__ . '/../includes/Canonical.php';
+	require __DIR__ . '/../includes/LinkSync.php';
 	use Trans\Canonical;
 	use Trans\EnNav;
 	$failures = 0;
@@ -110,5 +147,34 @@ namespace {
 	check( EnNav::resolve_url( '/shop/?lang=other' )['usable'] === false, 'unknown language not guessed' );
 	check( EnNav::resolve_url( '/shop/?s=keyword' )['usable'] === false, 'search not treated as homepage' );
 	check( Canonical::language_home_url( 'en' ) === $language_homes['en'], 'query canonical exact, no extra slash' );
+	// Staging regression: raw WordPress home is HTTP, while saved content uses HTTPS.
+	$options['home'] = 'http://mixed.test';
+	$language_homes = array( 'vi' => 'http://mixed.test/', 'en' => 'http://mixed.test/english/' );
+	check( EnNav::local_url( 'https://mixed.test/vi-post/' ) === null, 'strict local_url remains same origin' );
+	check( EnNav::local_url( 'https://MIXED.test:443/vi-post/', true ) !== null, 'content accepts HTTPS and exact case-insensitive host with default port' );
+	check( EnNav::resolve_url( 'https://MIXED.test:443/vi-post/?ref=one#top' )['url'] === 'https://mixed.test/en/actual-post/?ref=one#top', 'mixed HTTPS post resolves actual EN permalink and preserves transport/query/fragment' );
+	check( $lookup_url === 'http://mixed.test/vi-post/?ref=one#top', 'WP lookup canonicalizes authority, not content transport' );
+	check( EnNav::resolve_url( 'http://mixed.test/vi-post/' )['url'] === 'http://mixed.test/en/actual-post/', 'HTTP-only site unchanged' );
+	check( EnNav::resolve_url( 'https://mixed.test/en/actual-post/' )['url'] === 'https://mixed.test/en/actual-post/', 'correct HTTPS link remains intact on repeated scan' );
+	check( EnNav::resolve_url( 'https://mixed.test/?ref=abc#top' )['url'] === 'https://mixed.test/english/?ref=abc#top', 'mixed-scheme home resolves without guessing slug' );
+	check( EnNav::resolve_url( 'https://mixed.test/vi-category/?ref=abc' )['url'] === 'https://mixed.test/en/actual-category/?ref=abc', 'mixed-scheme category resolves actual EN term' );
+	check( \Trans\LinkSync::resolve( 'https://mixed.test/vi-post/' )['url'] === 'https://mixed.test/en/actual-post/', 'site-wide scanner does not discard HTTPS post' );
+	check( \Trans\LinkSync::resolve( 'https://mixed.test/vi-category/' )['url'] === 'https://mixed.test/en/actual-category/', 'site-wide taxonomy resolver accepts mixed HTTPS' );
+	foreach ( array( 'https://other.test/vi-post/', 'https://mixed.test.evil.test/', 'https://www.mixed.test/', 'https://mixed.test:8443/', 'https://mixed.test:80/', 'ftp://mixed.test/', 'https://user@mixed.test/', '//mixed.test/vi-post/' ) as $bad ) {
+		check( EnNav::STATUS_EXTERNAL === EnNav::resolve_url( $bad )['status'], 'scope unchanged: ' . $bad );
+	}
+	check( ! EnNav::same_route( 'http://mixed.test/', 'https://mixed.test/' ), 'strict canonical route still distinguishes scheme' );
+	$n = count( $requests );
+	check( EnNav::follow_redirects( 'https://mixed.test/' )['code'] === 'offsite' && count( $requests ) === $n, 'HTTP probe still refuses another scheme without network' );
+	$options['home'] = 'https://mixed.test';
+	$language_homes = array( 'vi' => 'https://mixed.test/', 'en' => 'https://mixed.test/english/' );
+	check( EnNav::resolve_url( 'http://mixed.test:80/' )['url'] === 'https://mixed.test/english/', 'HTTPS site accepts legacy HTTP links' );
+	$options['home'] = 'https://mixed.test:8443/shop';
+	check( EnNav::local_url( 'http://mixed.test:8443/shop/', true ) === null, 'nondefault port never crosses scheme' );
+	check( EnNav::local_url( 'https://mixed.test:8443/shop/', true ) !== null, 'configured nondefault origin accepted' );
+	check( EnNav::local_url( 'https://mixed.test:8443/outside/', true ) === null, 'subdirectory scope remains enforced' );
+	$options['home'] = 'http://mixed.test/shop';
+	check( EnNav::local_url( 'https://mixed.test/outside/', true ) === null, 'mixed scheme cannot escape subdirectory' );
+	check( EnNav::local_url( 'https://mixed.test/shop/', true ) !== null, 'mixed scheme within subdirectory accepted' );
 	exit( $failures ? 1 : 0 );
 }

@@ -80,7 +80,7 @@ final class Worker {
 
 		try {
 			for ( $index = 0; $index < $limit; $index++ ) {
-				if ( time() >= $deadline || Queue::paused() ) {
+				if ( time() >= $deadline || Queue::paused() || RateLimiter::cooldown_remaining() > 0 ) {
 					break;
 				}
 				$job = Jobs::claim();
@@ -240,20 +240,20 @@ final class Worker {
 			|| Jobs::KIND_TRANSLATE !== Jobs::request_kind_of( $job ) || $retries >= Jobs::MAX_AUTO_RETRIES ) {
 			return 0;
 		}
-		return 60 * ( 2 ** $retries );
+		return max( 60 * ( 2 ** $retries ), RateLimiter::cooldown_remaining() );
 	}
 
 	public static function cron(): void {
 		$jobs = max( 1, min( 10, (int) apply_filters( 'trans_cron_job_limit', 3 ) ) );
 		$results = self::run_with_budget( $jobs, (int) apply_filters( 'trans_worker_time_budget', 25 ) );
-		if ( $results && wp_doing_cron() && Jobs::has_claimable_now() && apply_filters( 'trans_schedule_queue', true ) ) {
+		if ( $results && RateLimiter::cooldown_remaining() === 0 && wp_doing_cron() && Jobs::has_claimable_now() && apply_filters( 'trans_schedule_queue', true ) ) {
 			// Core releases doing_cron after the hook. Hand off only after this pass made progress.
 			add_action( 'shutdown', array( self::class, 'continue_cron' ), 99 );
 		}
 	}
 
 	public static function continue_cron(): void {
-		if ( Queue::paused() || ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) || get_transient( 'doing_cron' ) || ! Jobs::has_claimable_now() ) {
+		if ( Queue::paused() || RateLimiter::cooldown_remaining() > 0 || ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) || get_transient( 'doing_cron' ) || ! Jobs::has_claimable_now() ) {
 			return;
 		}
 		$url = site_url( 'wp-cron.php' );
@@ -365,6 +365,9 @@ final class Worker {
 			if ( ! $translated['ok'] ) {
 				// Only an explicit rate limit, on a cacheable single queued translation,
 				// merits another delayed job attempt. Other failures can be billable.
+				if ( 'rate_wait' === $translated['code'] && ! self::is_direct() && empty( $job['batch_id'] ) && Jobs::KIND_TRANSLATE === Jobs::request_kind_of( $job ) ) {
+					return self::defer( $job, 'rate_wait', $translated['message'], max( 5, RateLimiter::wait_remaining() ), false );
+				}
 				$delay = self::rate_limit_delay( $job, (string) $translated['code'] );
 				if ( $delay > 0 ) {
 					return self::defer( $job, 'rate_limit', $translated['message'], $delay, true );
@@ -406,6 +409,7 @@ final class Worker {
 					'cache_hits'        => $hits,
 					'http_requests'     => $requests,
 					'mode'              => (string) ( $translated['mode'] ?? '' ),
+					'keyword_suggestions' => $translated['document_context']['preferred_terms'] ?? array(),
 				)
 			);
 			// Glossary vs shortcode lạ — Relations bổ sung cảnh báo UX Block vào meta cấu trúc.
@@ -607,6 +611,7 @@ final class Worker {
 				'http_requests'     => $requests,
 				'proposal_id'       => (int) $created['id'],
 				'mode'              => (string) ( $translated['mode'] ?? '' ),
+				'keyword_suggestions' => $translated['document_context']['preferred_terms'] ?? array(),
 			)
 		);
 		Warnings::store( $target_post_id, $warnings );

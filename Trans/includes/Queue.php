@@ -438,10 +438,16 @@ final class Queue {
 			return $empty;
 		}
 		$when = max( time(), (int) strtotime( $next_at . ' UTC' ) );
+		$cooldown = RateLimiter::cooldown_remaining();
+		if ( $cooldown > 0 ) { $when = max( $when, time() + $cooldown ); }
 		$claimable_now = $when <= time();
 		$scheduled = wp_next_scheduled( self::CRON_HOOK );
 
 		// Event đã due + còn việc → giữ nguyên, spawn (không unschedule chỉ vì quá giờ).
+		if ( $cooldown > 0 && false !== $scheduled && (int) $scheduled < $when ) {
+			wp_unschedule_event( (int) $scheduled, self::CRON_HOOK );
+			$scheduled = false;
+		}
 		if ( false !== $scheduled && (int) $scheduled <= time() ) {
 			$result = array(
 				'ok'        => true,

@@ -36,6 +36,7 @@ function trans_api02_cleanup(): void {
 	\Trans\SegmentCache::purge_written();
 	remove_all_filters( 'pre_http_request' );
 	remove_all_filters( 'trans_host_addresses' );
+	remove_all_filters( 'trans_rate_limit_enabled' );
 	remove_all_filters( 'trans_http_retry_sleep' );
 	remove_all_filters( 'trans_batch_token_limit' );
 	remove_all_filters( 'trans_schedule_queue' );
@@ -81,6 +82,7 @@ add_filter(
 	10,
 	2
 );
+add_filter( 'trans_rate_limit_enabled', '__return_false' );
 add_filter( 'trans_http_retry_sleep', static function () {
 	return 0;
 } );
@@ -378,6 +380,27 @@ $GLOBALS['trans_api02_responder'] = $previous_responder;
 
 $calls_before_fake = count( $GLOBALS['trans_api02_calls'] );
 trans_api02_assert( str_starts_with( \Trans\FakeProvider::translate( 'Xin chào' ), 'EN:' ) && count( $GLOBALS['trans_api02_calls'] ) === $calls_before_fake, 'dấu EN: của FakeProvider không phát request' );
+
+// Phase 7: source SEO is context only; actual queue/worker path persists a suggestion, not Rank Math metadata.
+$seo_source = $make( 'phase7 context ' . wp_generate_password( 5, false ) );
+update_post_meta( $seo_source, 'rank_math_focus_keyword', 'xả kèo, từ khóa bổ sung' );
+update_post_meta( $seo_source, 'rank_math_description', 'Mô tả riêng cho ngữ cảnh Phase 7.' );
+$seo_before = count( $GLOBALS['trans_api02_calls'] );
+$seo_queued = \Trans\Enqueue::attempt( $seo_source, 1 );
+$seo_worked = \Trans\Worker::run( 1 );
+$seo_draft = (int) pll_get_post( $seo_source, 'en' );
+if ( $seo_draft > 0 ) { $GLOBALS['trans_api02_posts'][] = $seo_draft; }
+$seo_usage = $seo_draft ? get_post_meta( $seo_draft, '_trans_usage', true ) : array();
+$seo_terms = $seo_usage['keyword_suggestions'] ?? array();
+$seo_payloads = array_slice( $GLOBALS['trans_api02_calls'], $seo_before );
+$context_seen = false;
+foreach ( $seo_payloads as $call ) {
+	$data = trans_api02_user_payload( $call['body'] );
+	if ( 'hedge the bet' === ( $data['document']['preferred_terms'][0]['translation'] ?? '' )
+		&& 'Mô tả riêng cho ngữ cảnh Phase 7.' === ( $data['document']['seo']['rank_math_description'] ?? '' ) ) { $context_seen = true; }
+}
+trans_api02_assert( 'queued' === $seo_queued['code'] && 'draft_created' === ( $seo_worked[0]['code'] ?? '' ) && $context_seen, 'Phase 7 Rank Math context reaches actual queue worker' );
+trans_api02_assert( 'hedge the bet' === ( $seo_terms[0]['translation'] ?? '' ) && '' === get_post_meta( $seo_draft, 'rank_math_focus_keyword', true ) && 'xả kèo, từ khóa bổ sung' === get_post_meta( $seo_source, 'rank_math_focus_keyword', true ), 'keyword suggestion saved without writing source or target Rank Math SEO' );
 
 trans_test_assert_baseline( $GLOBALS['trans_api02_baseline'], 'trans_api02_assert' );
 

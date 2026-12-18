@@ -313,7 +313,7 @@ final class BatchDispatch {
 	public static function sync_item_from_job( int $job_id ): void {
 		$item = BatchItems::by_job( $job_id );
 		$job  = Jobs::job( $job_id );
-		if ( null === $item || null === $job ) {
+		if ( null === $item || null === $job || (int) ( $job['batch_id'] ?? 0 ) !== (int) $item['batch_id'] ) {
 			return;
 		}
 		$status = (string) $job['status'];
@@ -338,7 +338,8 @@ final class BatchDispatch {
 				$fields['target_id'] = (int) $target['target_id'];
 			}
 			$proposal = Proposals::for_job( $job_id );
-			if ( is_array( $proposal ) ) {
+			if ( is_array( $proposal ) && Jobs::KIND_PROPOSE === Jobs::request_kind_of( $job )
+				&& (int) ( $proposal['target_post_id'] ?? 0 ) === (int) ( $target['target_id'] ?? 0 ) ) {
 				$fields['proposal_id'] = (int) $proposal['id'];
 			}
 		}

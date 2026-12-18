@@ -42,6 +42,8 @@ final class ChatClient {
 		);
 
 		for ( $attempt = 1; $attempt <= self::ATTEMPTS; $attempt++ ) {
+			$pace = RateLimiter::acquire();
+			if ( null !== $pace ) { return array( 'models' => array(), 'message' => $pace['message'] ); }
 			$response = wp_remote_get(
 				$url,
 				array(
@@ -55,6 +57,10 @@ final class ChatClient {
 				)
 			);
 			$last = self::interpret_models( $response, $key );
+			if ( 'rate_limit' === $last['code'] && RateLimiter::enabled() ) {
+				RateLimiter::cooldown( $response );
+				return array( 'models' => array(), 'message' => $last['message'] );
+			}
 			if ( 'ok' === $last['code'] || ! self::transient( $last['code'] ) || self::ATTEMPTS === $attempt ) {
 				return array(
 					'models'  => $last['models'],
@@ -82,7 +88,7 @@ final class ChatClient {
 	 *     requests: int
 	 * }
 	 */
-	public static function translate( array $segments, array $glossary ): array {
+	public static function translate( array $segments, array $glossary, array $document = array(), array $drafts = array() ): array {
 		$settings = Settings::stored_values();
 		$outbound = array();
 		foreach ( $segments as $segment ) {
@@ -92,19 +98,22 @@ final class ChatClient {
 				'context' => $segment['context'],
 				'text'    => $segment['text'],
 			);
+			if ( ! empty( $segment['paragraph_context'] ) ) { $outbound[ count( $outbound ) - 1 ]['paragraph_context'] = $segment['paragraph_context']; }
+			if ( isset( $drafts[ $segment['id'] ] ) ) { $outbound[ count( $outbound ) - 1 ]['draft'] = $drafts[ $segment['id'] ]; }
 		}
 		$payload = array(
 			'model'    => $settings['model'],
 			'messages' => array(
 				array(
 					'role'    => 'system',
-					'content' => 'You translate Vietnamese segments into natural English. Reply with JSON only, no markdown, shaped as {"segments":[{"id":"...","text":"..."}]}. Return every id once. Keep placeholders such as [[t0]] unchanged, in the same order, and do not add placeholders or HTML tags. When a glossary entry has keep=true, copy its source text unchanged. Otherwise use its translation consistently in titles, headings, and body; grammatical variants of that translation are allowed. Translate each segment in its own context. Text already in English, brand names, email addresses, hashtags and URLs may remain unchanged. Never prefix translations with EN:. For shortcode_attr contexts return plain label text, not attribute syntax. Do not include the context field in the output.',
+					'content' => $drafts ? TranslationPrompt::REVIEW : TranslationPrompt::TRANSLATE,
 				),
 				array(
 					'role'    => 'user',
 					'content' => (string) wp_json_encode(
 						array(
 							'glossary' => $glossary,
+							'document' => $document,
 							'segments' => $outbound,
 						)
 					),
@@ -135,6 +144,17 @@ final class ChatClient {
 		$mismatch = self::segment_id_mismatch( $parsed, $segments );
 		if ( null !== $mismatch ) {
 			return self::failure( $mismatch['code'], $mismatch['message'], $result['prompt_tokens'], $result['completion_tokens'], $result['requests'] );
+		}
+
+		// Review only structurally valid drafts. No recursive review and no cache write
+		// until the caller validates the final result.
+		if ( ! $drafts && 'high' === ( $settings['quality_mode'] ?? 'standard' )
+			&& TranslationQuality::check_resolved( $segments, $parsed )['ok'] ) {
+			$review = self::translate( $segments, $glossary, $document, $parsed );
+			$review['prompt_tokens'] += $result['prompt_tokens'];
+			$review['completion_tokens'] += $result['completion_tokens'];
+			$review['requests'] += $result['requests'];
+			return $review;
 		}
 
 		return array(
@@ -309,6 +329,9 @@ final class ChatClient {
 			if ( ! Worker::renew_claims() ) {
 				return self::transport_failure( 'lost_claim', __( 'Tác vụ đã mất quyền xử lý.', 'trans' ) ) + array( 'requests' => $requests );
 			}
+			$pace = RateLimiter::acquire();
+			if ( null !== $pace ) { return self::transport_failure( $pace['code'], $pace['message'] ) + array( 'requests' => $requests ); }
+			if ( ! Worker::renew_claims() ) { return self::transport_failure( 'lost_claim', __( 'Tác vụ đã mất quyền xử lý.', 'trans' ) ) + array( 'requests' => $requests ); }
 			// Gate + reservation trước mỗi attempt (kể cả retry). Không mở transaction qua HTTP.
 			$gate = BatchBudget::before_http( $payload );
 			if ( ! $gate['ok'] ) {
@@ -350,6 +373,10 @@ final class ChatClient {
 			JobLog::http( $attempt, is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response ), $last['code'], $started, $last );
 			$last['requests'] = $requests;
 			BatchBudget::after_http( $attempt_id, $last );
+			if ( 'rate_limit' === $last['code'] && RateLimiter::enabled() ) {
+				RateLimiter::cooldown( $response );
+				return $last;
+			}
 
 			if ( $last['ok'] || ! self::transient( $last['code'] ) || self::ATTEMPTS === $attempt ) {
 				return $last;

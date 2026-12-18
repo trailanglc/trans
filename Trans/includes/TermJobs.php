@@ -127,7 +127,10 @@ final class TermJobs {
 
     private static function schedule( int $when ): void {
         if ( Queue::paused() ) { return; }
+        $cooldown = RateLimiter::cooldown_remaining();
+        $when = max( $when, time() + $cooldown );
         $next = wp_next_scheduled( self::HOOK );
+        if ( $cooldown > 0 && false !== $next && $next < $when ) { wp_unschedule_event( $next, self::HOOK ); $next = false; }
         if ( false !== $next && $next <= $when ) { return; }
         if ( false !== $next ) { wp_unschedule_event( $next, self::HOOK ); }
         wp_schedule_single_event( $when, self::HOOK );
@@ -136,6 +139,7 @@ final class TermJobs {
     public static function run( int $direct_id = 0 ): void {
         global $wpdb;
         if ( ! self::ready() || ( ! $direct_id && Queue::paused() ) ) { return; }
+        if ( ! $direct_id && RateLimiter::cooldown_remaining() > 0 ) { self::schedule( time() + RateLimiter::cooldown_remaining() ); return; }
         $table = Schema::term_jobs_table();
         $lock = 'trans_terms_' . md5( DB_NAME . ':' . $wpdb->prefix );
         if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s,0)', $lock ) ) ) {
@@ -182,6 +186,13 @@ final class TermJobs {
                 $diagnostics = array( 'exception' => get_class( $e ), 'file' => basename( $e->getFile() ), 'line' => $e->getLine() );
             }
             if ( ! self::owns( $lock ) ) { return; }
+            // Local pacing did not send the blocked request. A cacheable background
+            // term can resume rather than fail due to other traffic on this site.
+            if ( ! $direct_id && ! $job['fresh'] && 'rate_wait' === $result['code'] ) {
+                $wpdb->update( $table, array( 'status' => 'pending', 'code' => 'rate_wait', 'updated_at' => Jobs::now() ), array( 'id' => $job_id, 'status' => 'running' ) );
+                self::schedule( time() + max( 5, RateLimiter::wait_remaining() ) );
+                return;
+            }
             $ok = 'ok' === $result['code'];
             $key = Credentials::key();
             $diagnostics = map_deep( $diagnostics, static function ( $value ) use ( $key ) {
@@ -202,7 +213,7 @@ final class TermJobs {
             wp_set_current_user( $previous );
             $wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
             if ( $wpdb->get_var( "SELECT id FROM {$table} WHERE status IN ('pending','running','mapping') LIMIT 1" ) && ! Queue::paused() ) {
-                self::schedule( time() + 1 );
+                self::schedule( time() + max( 1, RateLimiter::wait_remaining() ) );
             }
         }
     }
@@ -238,10 +249,11 @@ final class TermJobs {
         if ( $source->parent && ! $parent ) { return array( 'code' => 'translate_parent_first' ); }
         $media = ImageAlt::collect_media_segments( new \WP_Post( (object) array( 'ID' => 0, 'post_content' => $source->description ) ) );
         $translated = Translator::translate_fields( array( 'title' => $source->name, 'excerpt' => '', 'content' => $source->description ),
-            $media, $mode, (bool) $job['fresh'] );
+            $media, $mode, (bool) $job['fresh'], TranslationContext::rank_math( (int) $source->term_id, true ), (string) $source->taxonomy );
         $usage = array_intersect_key( $translated, array_flip( array( 'segments', 'cache_hits', 'http_requests', 'prompt_tokens', 'completion_tokens' ) ) );
         if ( ! $translated['ok'] ) { return array( 'code' => $translated['code'], 'usage' => $usage ); }
-        $seo = RankMath::translate_for_post( $source->term_id, true, (bool) $job['fresh'], $mode );
+        $seo = RankMath::translate_for_post( $source->term_id, true, (bool) $job['fresh'], $mode, $translated['document_context'] ?? array() );
+        foreach ( array_keys( $usage ) as $metric ) { $usage[ $metric ] += (int) ( $seo[ $metric ] ?? 0 ); }
         if ( ! $seo['ok'] ) { return array( 'code' => $seo['code'], 'phase' => 'rank_math', 'usage' => $usage ); }
         // Drop cached term/meta state before conflict detection after network requests.
         clean_term_cache( array_filter( array( $source->term_id, (int) $job['target_id'] ) ), $source->taxonomy );
@@ -306,6 +318,7 @@ final class TermJobs {
         }
         CategoryPermalinks::request_refresh( $source->taxonomy );
         update_term_meta( $target, ImageAlt::META, $translated['attachment_alts'] );
+        update_term_meta( $target, '_trans_translation_warnings', $translated['warnings'] ?? array() );
         foreach ( $seo['values'] as $key => $value ) { update_term_meta( $target, $key, wp_slash( $value ) ); }
         update_term_meta( $target, '_trans_term_source_hash', self::fingerprint( get_term( $source->term_id, $source->taxonomy ) ) );
         LinkSync::request_auto_scan();

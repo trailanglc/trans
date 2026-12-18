@@ -192,6 +192,43 @@ final class Jobs {
 		return array_column( $rows ?: array(), null, 'source_id' );
 	}
 
+	/**
+	 * A completed snapshot is historical evidence, not proof that its EN post still exists.
+	 * Never reset an interrupted run or replace a live, trashed or ambiguous target.
+	 */
+	public static function can_recreate_completed( array $job, array $target ): bool {
+		global $wpdb;
+		if ( self::COMPLETED !== ( $job['status'] ?? '' )
+			|| ! in_array( $job['result_code'] ?? '', array( 'draft_created', 'proposal_created' ), true ) ) {
+			return false;
+		}
+		$source_id = (int) ( $target['source_id'] ?? 0 );
+		$stored = (int) ( $target['target_id'] ?? 0 );
+		if ( $source_id <= 0 || ( $stored > 0 && get_post( $stored ) ) ) {
+			return false;
+		}
+		$map = Languages::resolve();
+		if ( empty( $map->readiness()['ok'] ) || SiteStatus::SOURCE_SLUG !== $map->language( $source_id )
+			|| null !== $map->translation( $source_id, SiteStatus::TARGET_SLUG ) ) {
+			return false;
+		}
+		$token = (string) ( $job['run_token'] ?? '' );
+		return '' === $token || ( array() === self::posts_for_run( $token ) && '' === (string) $wpdb->last_error );
+	}
+
+	/** Reset execution identity only after a previously successful target was removed. */
+	private static function recreation_fields(): array {
+		return array(
+			'run_token'            => null,
+			'report_segments'      => null,
+			'report_cache_hits'    => null,
+			'report_http_requests' => null,
+			'result_code'          => null,
+			'error_message'        => null,
+			'auto_retries'         => 0,
+		);
+	}
+
 	/** Reserve an execution directly in RUNNING. A concurrent queue consumer never sees it pending. */
 	public static function start_direct( int $target_id, string $hash, string $fingerprint, int $user_id, string $kind ): ?array {
 		global $wpdb;
@@ -211,7 +248,13 @@ final class Jobs {
 			'auto_retries'         => 0,
 		);
 		if ( $prior ) {
-			if ( ! empty( $prior['batch_id'] ) || ! in_array( $prior['status'], array( self::FAILED, self::STALE, self::COMPLETED ), true ) ) {
+			$recreate = self::COMPLETED === $prior['status'] && self::KIND_TRANSLATE === $kind;
+			if ( $recreate ) {
+				if ( ! self::can_recreate_completed( $prior, self::target( $target_id ) ?? array() ) ) {
+					return null;
+				}
+				$data = array_merge( $data, self::recreation_fields(), array( 'batch_id' => null ) );
+			} elseif ( ! empty( $prior['batch_id'] ) || ! in_array( $prior['status'], array( self::FAILED, self::STALE, self::COMPLETED ), true ) ) {
 				return null;
 			}
 			$id = (int) $prior['id'];
@@ -252,6 +295,37 @@ final class Jobs {
 		$existing = self::job_for_snapshot( $target_row_id, $source_hash );
 		if ( null !== $existing ) {
 			$status = (string) $existing['status'];
+			if ( self::COMPLETED === $status && self::KIND_TRANSLATE === $request_kind ) {
+				if ( ! self::can_recreate_completed( $existing, self::target( $target_row_id ) ?? array() ) ) {
+					return $existing;
+				}
+				global $wpdb;
+				$data = array_merge( self::recreation_fields(), array(
+					'status'               => self::PENDING,
+					'provider_fingerprint' => $fingerprint,
+					'requested_by'         => $requested_by > 0 ? $requested_by : null,
+					'group_id'             => $group_id > 0 ? $group_id : null,
+					'batch_id'             => $batch_id,
+					'request_kind'         => self::KIND_TRANSLATE,
+					'claim_token'          => null,
+					'lease_until'          => null,
+					'available_at'         => self::now(),
+					'updated_at'           => self::now(),
+				) );
+				$updated = $wpdb->update( Schema::jobs_table(), $data, array(
+					'id'       => (int) $existing['id'],
+					'status'   => self::COMPLETED,
+					'attempts' => (int) $existing['attempts'],
+				) );
+				if ( 1 !== $updated ) {
+					return null; // A concurrent execution won; do not reset its identity.
+				}
+				$old_group = (int) ( $existing['group_id'] ?? 0 );
+				if ( $old_group > 0 && $old_group !== $group_id ) {
+					QueueGroups::sync_counters( $old_group );
+				}
+				return self::job( (int) $existing['id'] );
+			}
 			$terminal = array( self::FAILED, self::COMPLETED, self::STALE, self::CONFLICT, self::RECONCILE );
 			if ( self::FAILED === $status || ( $reopen_terminal && in_array( $status, $terminal, true ) ) ) {
 				self::reopen( (int) $existing['id'], $fingerprint, $requested_by, $group_id, $request_kind );

@@ -52,12 +52,12 @@ final class PostAction {
 						)
 					) . '</span>';
 				}
-				$other = count( $parts['glossary'] ) + count( $parts['unsupported'] );
+				$other = count( $parts['glossary'] ) + count( $parts['unsupported'] ) + count( $parts['quality'] ?? array() );
 				if ( $other > 0 ) {
 					$actions['trans_glossary'] = '<span>' . esc_html(
 						sprintf(
 							/* translators: %d: warning count. */
-							__( 'Trans: %d cảnh báo glossary/shortcode', 'trans' ),
+							__( 'Trans: %d cảnh báo dịch', 'trans' ),
 							$other
 						)
 					) . '</span>';
@@ -109,6 +109,8 @@ final class PostAction {
 			'endpoint'            => __( 'Trans: endpoint không gửi được.', 'trans' ),
 			'model'               => __( 'Trans: model không dùng được.', 'trans' ),
 			'rate_limit'          => __( 'Trans: API giới hạn tần suất.', 'trans' ),
+			'rate_wait'           => __( 'Trans: Đang chờ lượt gọi API. Vui lòng thử lại sau.', 'trans' ),
+			'rate_limiter_unavailable' => __( 'Trans: Không xác nhận được giới hạn API; chưa gửi request.', 'trans' ),
 			'timeout'             => __( 'Trans: hết thời gian chờ API.', 'trans' ),
 			'server'              => __( 'Trans: API lỗi máy chủ.', 'trans' ),
 			'invalid_json'        => __( 'Trans: phản hồi JSON không hợp lệ.', 'trans' ),
@@ -217,7 +219,7 @@ final class PostAction {
 
 		$usage = get_post_meta( $post->ID, '_trans_usage', true );
 		$parts = Warnings::read( (int) $post->ID );
-		$has_w = array() !== $parts['glossary'] || array() !== $parts['block_missing'] || array() !== $parts['unsupported'];
+		$has_w = array() !== $parts['glossary'] || array() !== $parts['block_missing'] || array() !== $parts['unsupported'] || ! empty( $parts['quality'] );
 		if ( ( ! is_array( $usage ) || ! array_key_exists( 'http_requests', $usage ) ) && ! $has_w ) {
 			return;
 		}
@@ -235,6 +237,20 @@ final class PostAction {
 			);
 		}
 		echo '</p>';
+		if ( is_array( $usage ) && ! empty( $usage['keyword_suggestions'] ) && is_array( $usage['keyword_suggestions'] ) ) {
+			echo '<details><summary>' . esc_html__( 'Từ khóa EN đề xuất từ lượt dịch gần nhất', 'trans' ) . '</summary><ul>';
+			foreach ( $usage['keyword_suggestions'] as $term ) {
+				if ( is_array( $term ) && isset( $term['source'], $term['translation'] ) && is_string( $term['source'] ) && is_string( $term['translation'] ) ) {
+					echo '<li>' . esc_html( $term['source'] . ' → ' . $term['translation'] ) . '</li>';
+				}
+			}
+			echo '</ul><p>' . esc_html__( 'Chỉ tham khảo khi chỉnh SEO; Trans chưa ghi đè Rank Math của bài viết.', 'trans' ) . '</p></details>';
+		}
+		if ( ! empty( $parts['quality'] ) ) {
+			echo '<details><summary>' . esc_html__( 'Cảnh báo chất lượng bản dịch', 'trans' ) . '</summary><ul>';
+			foreach ( $parts['quality'] as $warning ) { echo '<li>' . esc_html( $warning ) . '</li>'; }
+			echo '</ul></details>';
+		}
 		if ( array() !== $parts['block_missing'] ) {
 			echo '<p><strong>' . esc_html__( 'UX Block thiếu bản Anh:', 'trans' ) . '</strong></p><ul>';
 			foreach ( $parts['block_missing'] as $warning ) {
@@ -360,6 +376,8 @@ final class PostAction {
 			'endpoint'            => __( 'Endpoint không gửi được. Bản Anh hiện có (nếu có) không bị ghi đè.', 'trans' ),
 			'model'               => __( 'Model không dùng được. Bản Anh hiện có (nếu có) không bị ghi đè.', 'trans' ),
 			'rate_limit'          => __( 'API giới hạn tần suất. Hãy thử lại sau.', 'trans' ),
+			'rate_wait'           => __( 'Đang chờ lượt gọi API. Hãy thử lại sau.', 'trans' ),
+			'rate_limiter_unavailable' => __( 'Không xác nhận được giới hạn API; chưa gửi request.', 'trans' ),
 			'timeout'             => __( 'Hết thời gian chờ API. Bản Anh hiện có không bị ghi đè.', 'trans' ),
 			'server'              => __( 'API lỗi máy chủ. Bản Anh hiện có (nếu có) không bị ghi đè.', 'trans' ),
 			'invalid_json'        => __( 'Phản hồi JSON không hợp lệ. Chưa ghi đè bản đích.', 'trans' ),

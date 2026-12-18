@@ -489,7 +489,8 @@ try {
 		10,
 		2
 	);
-	add_filter( 'trans_http_retry_sleep', static function () {
+	add_filter( 'trans_rate_limit_enabled', '__return_false' );
+add_filter( 'trans_http_retry_sleep', static function () {
 		return 0;
 	} );
 	add_filter( 'trans_ignore_provider_mode_drift', '__return_true' );
@@ -647,6 +648,7 @@ try {
 	\Trans\BatchDispatch::pop_context();
 	remove_all_filters( 'pre_http_request' );
 	remove_all_filters( 'trans_host_addresses' );
+	remove_all_filters( 'trans_rate_limit_enabled' );
 	remove_all_filters( 'trans_http_retry_sleep' );
 	remove_all_filters( 'trans_ignore_provider_mode_drift' );
 	if ( null === $settings_bak ) {

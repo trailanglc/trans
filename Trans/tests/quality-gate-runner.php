@@ -39,7 +39,8 @@ register_shutdown_function(
 		\Trans\SegmentCache::purge_written();
 		remove_all_filters( 'pre_http_request' );
 		remove_all_filters( 'trans_host_addresses' );
-		remove_all_filters( 'trans_http_retry_sleep' );
+		remove_all_filters( 'trans_rate_limit_enabled' );
+	remove_all_filters( 'trans_http_retry_sleep' );
 		remove_all_filters( 'trans_schedule_queue' );
 		remove_all_filters( 'trans_language_map' );
 		foreach ( array_reverse( array_unique( $track ) ) as $id ) {
@@ -80,6 +81,7 @@ add_filter(
 	10,
 	2
 );
+add_filter( 'trans_rate_limit_enabled', '__return_false' );
 add_filter( 'trans_http_retry_sleep', static fn() => 0 );
 
 $GLOBALS['trans_qg_calls']     = array();
@@ -351,7 +353,9 @@ $batch = \Trans\Segments::collect(
 );
 $assert( array() !== $batch, 'poison_has_segments' );
 $seg = $batch[0];
-$key = \Trans\SegmentCache::key( $seg['role'], $seg['context'], $seg['text'] );
+$poison_post = get_post( $poison_source );
+$doc = \Trans\TranslationContext::document( $batch, \Trans\TranslationContext::rank_math( (int) $poison_source ), $poison_post->post_type );
+$key = \Trans\TranslationContext::cache_key( $seg, $doc );
 \Trans\SegmentCache::put( $key, \Trans\FakeProvider::MARKER . $seg['text'] );
 $GLOBALS['trans_qg_calls']     = array();
 $GLOBALS['trans_qg_responder'] = $qg_echo_mode( 'fake_prefix' );

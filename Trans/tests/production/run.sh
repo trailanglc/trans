@@ -80,6 +80,8 @@ COPYFILE_DISABLE=1 tar "${tar_flags[@]}" -C "$TRANS_FIXTURE_ROOT" -f - . | \
   test -w /fixture
   echo "OK: fixture WordPress core, Trans and writable volume visible inside container"
 '
+# Offline Phase 7 contract regression, using the same PHP 8.3 image, no WP or HTTP.
+"${compose[@]}" run --rm -T --no-deps --entrypoint php cli /fixture/wp-content/plugins/Trans/tests/translation-context-runner.php
 wp() { "${compose[@]}" run --rm -T --no-deps cli "$@"; }
 fixture() {
   local output rc=0

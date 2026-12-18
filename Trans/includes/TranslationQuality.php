@@ -136,6 +136,34 @@ final class TranslationQuality {
 		);
 	}
 
+	/** Advisory only: linguistic heuristics must never reject proper names or valid English. */
+	public static function advisories( array $segments, array $resolved ): array {
+		$warnings = array();
+		foreach ( $segments as $segment ) {
+			$id = $segment['id'];
+			if ( ! isset( $resolved[ $id ] ) ) { continue; }
+			$source = self::normalize( self::strip_placeholders( $segment['text'] ) );
+			$output = self::normalize( self::strip_placeholders( $resolved[ $id ] ) );
+			// Strong Vietnamese-specific characters and enough words reduce false positives.
+			if ( $source === $output && preg_match( '/[ăđơưếềểễệấầẩẫậắằẳẵặốồổỗộớờởỡợứừửữựịỷỹỵ]/iu', $source )
+				&& preg_match_all( '/\p{L}+/u', $source ) >= 5 ) {
+				$warnings[] = sprintf( __( 'Chất lượng: Segment %s dài có dấu hiệu còn nguyên tiếng Việt; cần xem lại.', 'trans' ), $id );
+			}
+			// Exact standalone integer tokens only. Decimal/thousands localization is ambiguous.
+			preg_match_all( '/(?<![\p{L}\p{N}])\d+(?:[.,]\d+)*(?![\p{L}\p{N}])/u', $source, $before );
+			preg_match_all( '/(?<![\p{L}\p{N}])\d+(?:[.,]\d+)*(?![\p{L}\p{N}])/u', $output, $after );
+			$ints_before = array_values( array_filter( $before[0], 'ctype_digit' ) );
+			$ints_after = array_values( array_filter( $after[0], 'ctype_digit' ) );
+			sort( $ints_before );
+			sort( $ints_after );
+			if ( $ints_before && $ints_before !== $ints_after ) {
+				$warnings[] = sprintf( __( 'Chất lượng: Segment %s có số liệu khác nguồn; kiểm tra cách viết và giá trị.', 'trans' ), $id );
+			}
+			if ( count( $warnings ) >= 30 ) { break; }
+		}
+		return array_slice( $warnings, 0, 30 );
+	}
+
 	public static function normalize( string $value ): string {
 		$value = html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 		$value = str_replace( "\0", '', $value );

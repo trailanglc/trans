@@ -118,10 +118,13 @@ final class Warnings {
 		$from_g       = self::partition( $glossary );
 		$from_s       = self::partition( $struct );
 
+		$other = array_values( array_unique( array_merge( $from_g['unsupported'], $from_s['unsupported'] ) ) );
+		$quality = array_values( array_filter( $other, static fn( string $message ): bool => str_starts_with( $message, 'Chất lượng:' ) ) );
 		return array(
 			'glossary'      => array_values( array_unique( array_merge( $from_g['glossary'], $from_s['glossary'] ) ) ),
 			'block_missing' => array_values( array_unique( array_merge( $from_g['block_missing'], $from_s['block_missing'] ) ) ),
-			'unsupported'   => array_values( array_unique( array_merge( $from_g['unsupported'], $from_s['unsupported'] ) ) ),
+			'unsupported'   => array_values( array_diff( $other, $quality ) ),
+			'quality' => $quality,
 		);
 	}
 }

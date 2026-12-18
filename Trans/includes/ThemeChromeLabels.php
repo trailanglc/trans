@@ -131,7 +131,7 @@ final class ThemeChromeLabels {
 			)
 		);
 
-		$result = Translator::translate_plain_texts( $sources );
+		$result = Translator::translate_plain_texts( $sources, 'interface_label', 'theme_chrome' );
 		if ( ! $result['ok'] ) {
 			return array(
 				'ok'      => false,

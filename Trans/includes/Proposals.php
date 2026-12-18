@@ -123,7 +123,7 @@ final class Proposals {
 		global $wpdb;
 
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
-		$columns = $summary_only ? 'id, job_id, status' : '*';
+		$columns = $summary_only ? 'id, job_id, target_post_id, status' : '*';
 		$rows         = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT {$columns} FROM " . Schema::proposals_table() . " WHERE job_id IN ({$placeholders}) ORDER BY id DESC",

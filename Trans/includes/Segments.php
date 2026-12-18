@@ -171,6 +171,8 @@ final class Segments {
 				),
 				'trailing' => '',
 			);
+			// Keep reconstructable sentence boundaries, but provide surrounding paragraph meaning.
+			$paragraph_context = count( $split['pieces'] ) > 1 ? mb_substr( Glossary::visible( $buffer ), 0, 700, 'UTF-8' ) : '';
 			foreach ( $split['pieces'] as $piece ) {
 				if ( '' === trim( preg_replace( '/\[\[t\d+\]\]/', '', $piece['text'] ) ?? '' ) ) {
 					$parts[] = array(
@@ -208,6 +210,7 @@ final class Segments {
 					'placeholders' => $local['placeholders'],
 					'role'         => $shape['role'],
 					'context'      => $shape['context'],
+					'paragraph_context' => $paragraph_context,
 				);
 				$parts[]     = array(
 					'type'  => 'segment',

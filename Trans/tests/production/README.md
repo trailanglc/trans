@@ -151,3 +151,15 @@ backup/restore/pilot deployment remain separate staging gates as listed above.
 The agent reviewed the supplied Docker host log rather than independently
 executing Docker; no production database or runtime change was made to record
 this result.
+
+### Phase 7 regression
+
+The matrix now runs the offline `translation-context-runner.php` on the same PHP 8.3 container before WordPress installation, and `api02-runner.php` checks the actual worker's read-only Rank Math context and keyword suggestion. These use fake HTTP responses, not a paid provider. A fresh parent/child matrix and a separately authorized real-provider linguistic comparison are required to validate Phase 7. The previous Phase 6 acceptance result remains historical.
+
+**Phase 7 host acceptance (18/12/2026): PASS.** The supplied log for the
+0.5.2 snapshot reports `Matrix exit status: parent=0 child=0`, all 28/28 WordPress
+integration suite executions and both offline context suite executions passed
+(30/30 total suite executions). Both variants verified the new API02 Rank Math
+context/keyword suggestion assertions. This is mocked acceptance, not evidence of
+real-provider translation quality or general production readiness. Real-provider
+comparison and staging/pilot gates remain pending. Recorded from the user-run log.

@@ -38,6 +38,7 @@ function trans_api_cleanup(): void {
 	}
 	remove_all_filters( 'pre_http_request' );
 	remove_all_filters( 'trans_host_addresses' );
+	remove_all_filters( 'trans_rate_limit_enabled' );
 	remove_all_filters( 'trans_http_retry_sleep' );
 	remove_all_filters( 'wp_die_handler' );
 
@@ -102,6 +103,7 @@ add_filter(
 	10,
 	2
 );
+add_filter( 'trans_rate_limit_enabled', '__return_false' );
 add_filter( 'trans_http_retry_sleep', static function () {
 	return 0;
 } );

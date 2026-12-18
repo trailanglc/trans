@@ -573,7 +573,12 @@ final class QueueAdmin {
 		$object_type      = (string) ( $job['object_type'] ?? '' );
 		$source_view      = self::source_view( $source_id, $object_type, $sources[ $source_id ] ?? null );
 
-		$proposal_pending = is_array( $proposal ) && Proposals::PENDING === (string) ( $proposal['status'] ?? '' );
+		// A recreated translation can reuse a snapshot that once held a proposal for a deleted post.
+		if ( is_array( $proposal ) && isset( $proposal['target_post_id'] ) && (int) $proposal['target_post_id'] !== $target_id ) {
+			$proposal = null;
+		}
+		$proposal_pending = is_array( $proposal ) && Jobs::KIND_PROPOSE === $request_kind
+			&& Proposals::PENDING === (string) ( $proposal['status'] ?? '' );
 		$can_edit_target  = $target_id > 0
 			&& isset( $targets[ $target_id ] )
 			&& current_user_can( 'edit_post', $target_id );
@@ -584,11 +589,23 @@ final class QueueAdmin {
 			&& empty( $source_view['restricted'] )
 			&& current_user_can( 'edit_post', $source_id );
 
+		$target_missing = Jobs::COMPLETED === $status
+			&& in_array( $result, array( 'draft_created', 'proposal_created' ), true )
+			&& ! isset( $targets[ $target_id ] )
+			&& empty( $source_view['deleted'] )
+			&& empty( $source_view['restricted'] )
+			&& Jobs::can_recreate_completed( $job, $job );
+		$type = $target_missing ? get_post_type_object( $object_type ) : null;
+		$recreate = $target_missing && $type && current_user_can( $type->cap->create_posts )
+			&& null === Jobs::open_for_source( $source_id );
+		$retryable = Jobs::is_manual_retryable( $job ) || $recreate;
+
 		$action = self::primary_action(
 			array(
 				'result_code'      => $result,
 				'request_kind'     => $request_kind,
-				'retryable'        => Jobs::is_manual_retryable( $job ),
+				'retryable'        => $retryable,
+				'recreate'         => $recreate,
 				'proposal_pending' => $proposal_pending,
 				'edit_target'      => $edit_target,
 				'target_id'        => $target_id,
@@ -612,7 +629,7 @@ final class QueueAdmin {
 			'request_kind'     => $request_kind,
 			'kind'             => self::request_kind_label( $request_kind ),
 			'status'           => $status,
-			'status_label'     => self::status_label(
+			'status_label'     => $target_missing ? __( 'Bản Anh đã bị xóa', 'trans' ) : self::status_label(
 				$status, $retry_at, $result, $request_kind,
 				$can_edit_target ? (string) $targets[ $target_id ]['post_status'] : ''
 			),
@@ -626,7 +643,8 @@ final class QueueAdmin {
 			'target_id'        => $target_id,
 			'proposal_id'      => is_array( $proposal ) ? (int) ( $proposal['id'] ?? 0 ) : 0,
 			'proposal_pending' => $proposal_pending,
-			'retryable'        => Jobs::is_manual_retryable( $job ),
+			'retryable'        => $retryable,
+			'target_missing'   => $target_missing,
 			'cancellable'      => $cancellable,
 			'edit_target'      => $edit_target,
 			'action_label'     => $action['label'],
@@ -835,7 +853,7 @@ final class QueueAdmin {
 
 		if ( $retryable ) {
 			return array(
-				'label' => __( 'Thử lại', 'trans' ),
+				'label' => ! empty( $ctx['recreate'] ) ? __( 'Tạo lại bản Anh', 'trans' ) : __( 'Thử lại', 'trans' ),
 				'url'   => '',
 			);
 		}
@@ -1484,7 +1502,9 @@ final class QueueAdmin {
 		$status = sanitize_html_class( (string) $p['status'] );
 		$code   = sanitize_html_class( (string) ( $p['result_code'] ?? '' ) );
 		$extra  = '';
-		if ( 'cancelled' === (string) ( $p['result_code'] ?? '' ) ) {
+		if ( ! empty( $p['target_missing'] ) ) {
+			$extra = ' is-target-missing';
+		} elseif ( 'cancelled' === (string) ( $p['result_code'] ?? '' ) ) {
 			$extra = ' is-cancelled';
 		}
 		$html = '<div class="trans-queue-status" data-job-status="' . esc_attr( (string) $p['status'] ) . '">';
@@ -1543,7 +1563,7 @@ final class QueueAdmin {
 			return $html;
 		}
 		if ( ! empty( $p['retryable'] ) ) {
-			$html .= '<a class="button button-small" data-queue-retry href="' . esc_url( (string) $p['retry_url'] ) . '">' . esc_html__( 'Thử lại', 'trans' ) . '</a>';
+			$html .= '<a class="button button-small" data-queue-retry href="' . esc_url( (string) $p['retry_url'] ) . '">' . esc_html( (string) ( $p['action_label'] ?? __( 'Thử lại', 'trans' ) ) ) . '</a>';
 
 			return $html;
 		}

@@ -426,6 +426,54 @@ foreach ( array( 'publish' => 'Đã xuất bản', 'draft' => 'Đã tạo bản 
 	$assert( $label === ( $updated[ $ui_q['job_id'] ]['status_label'] ?? '' ), 'ui_live_target_' . $state );
 }
 
+// Completed snapshot must not block recreation after permanent deletion of EN.
+// Trash and unlinked surviving drafts remain protected.
+$recreate_id = (int) $ui_q['job_id'];
+$recreate_source_hash = (string) $ui_done['source_hash'];
+$old_token = (string) $ui_done['run_token'];
+$assert( wp_trash_post( $ui_target ) instanceof WP_Post, 'recreate_trash_target' );
+$trashed_target = \Trans\Jobs::target( (int) $ui_done['target_row_id'] );
+$assert( ! \Trans\Jobs::can_recreate_completed( $ui_done, $trashed_target ?? array() ), 'recreate_trash_protected' );
+$trash_payload = \Trans\QueueAdmin::rows_payload( array( array_merge( $ui_done, (array) $trashed_target, array( 'id' => $recreate_id ) ) ) )[0];
+$assert( empty( $trash_payload['target_missing'] ) && empty( $trash_payload['retryable'] ), 'recreate_trash_no_action' );
+$assert( wp_delete_post( $ui_target, true ) instanceof WP_Post, 'recreate_delete_target' );
+$assert( null === \Trans\Languages::resolve()->translation( $ui_page, 'en' ), 'recreate_mapping_removed' );
+$recreate_row = array_merge( $ui_done, (array) \Trans\Jobs::target( (int) $ui_done['target_row_id'] ), array( 'id' => $recreate_id ) );
+$recreate_payload = \Trans\QueueAdmin::rows_payload( array( $recreate_row ) )[0];
+$assert( ! empty( $recreate_payload['retryable'] ) && 'Tạo lại bản Anh' === $recreate_payload['action_label'] && 'Bản Anh đã bị xóa' === $recreate_payload['status_label'], 'recreate_history_action' );
+$missing_recreate = \Trans\MissingEnQuery::query( array( 'id' => $ui_page, 'user_id' => $user_id ) );
+$assert( ! empty( $missing_recreate['items'][0]['selectable'] ), 'recreate_missing_list_selectable' );
+$recreate_group = \Trans\Enqueue::attempt_group( array( $ui_page ), $user_id );
+$assert( 1 === count( $recreate_group['queued'] ?? array() ), 'recreate_missing_tab_group' );
+$reopened = \Trans\Jobs::job( $recreate_id );
+$assert( \Trans\Jobs::PENDING === ( $reopened['status'] ?? '' ) && empty( $reopened['run_token'] )
+	&& $recreate_source_hash === ( $reopened['source_hash'] ?? '' ) && (int) $ui_done['attempts'] === (int) $reopened['attempts'], 'recreate_same_snapshot_fresh_execution' );
+$recreate_dup = \Trans\Enqueue::manual_retry( $recreate_id, $user_id );
+$assert( 'in_progress' === $recreate_dup['code'] && $recreate_id === (int) $recreate_dup['job_id'], 'recreate_no_duplicate' );
+\Trans\Worker::run_job( $recreate_id );
+$new_target = \Trans\Languages::resolve()->translation( $ui_page, 'en' );
+$new_done = \Trans\Jobs::job( $recreate_id );
+$assert( $new_target > 0 && $new_target !== $ui_target && get_post( $new_target )
+	&& 'draft_created' === ( $new_done['result_code'] ?? '' ) && $old_token !== ( $new_done['run_token'] ?? '' ), 'recreate_worker_new_target' );
+if ( $new_target ) {
+	$assert( 'linked' === \Trans\Enqueue::attempt( $ui_page, $user_id )['code'], 'recreate_current_link_protected' );
+	wp_delete_post( $new_target, true );
+}
+$history_retry = \Trans\Enqueue::manual_retry( $recreate_id, $user_id );
+$assert( in_array( $history_retry['code'], array( 'queued', 'queued_no_schedule' ), true ), 'recreate_history_retry' );
+\Trans\Worker::run_job( $recreate_id );
+$third_target = \Trans\Languages::resolve()->translation( $ui_page, 'en' );
+$assert( $third_target > 0 && $third_target !== $new_target && $third_target !== $ui_target, 'recreate_history_worker_new_target' );
+if ( $third_target ) {
+	wp_delete_post( $third_target, true );
+}
+$direct_recreate = \Trans\Enqueue::attempt( $ui_page, $user_id, array( 'direct' => true ) );
+$assert( 'draft_created' === $direct_recreate['code'] && (int) $direct_recreate['target_post_id'] > 0
+	&& (int) $direct_recreate['target_post_id'] !== $third_target, 'recreate_direct_same_snapshot' );
+if ( ! empty( $direct_recreate['target_post_id'] ) ) {
+	$track[] = (int) $direct_recreate['target_post_id'];
+}
+
 // Nguồn đã xóa.
 $del_id = $mk( 'Queue Deleted ' . $nonce );
 $dq     = \Trans\Enqueue::attempt( $del_id, $user_id );

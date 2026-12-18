@@ -200,6 +200,11 @@
 	color: #9a2525;
 }
 
+.trans-queue-badge.is-target-missing {
+	background: #fcf3db;
+	color: #614200;
+}
+
 .trans-queue-badge.is-cancelled {
 	background: #f0f0f1;
 	color: #50575e;
