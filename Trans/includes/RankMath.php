@@ -45,10 +45,11 @@ final class RankMath {
 	 *     warnings: list<string>
 	 * }
 	 */
-	public static function translate_for_post( int $source_id ): array {
+	public static function translate_for_post( int $source_id, bool $term = false, bool $fresh = false, ?string $mode = null ): array {
+		$mode = $mode ?? ( FakeProvider::enabled() ? Translator::MODE_FAKE : Translator::MODE_LIVE );
 		$fields = array();
 		foreach ( self::KEYS as $key ) {
-			$value = get_post_meta( $source_id, $key, true );
+			$value = $term ? get_term_meta( $source_id, $key, true ) : get_post_meta( $source_id, $key, true );
 			if ( ! is_string( $value ) || '' === trim( $value ) ) {
 				continue;
 			}
@@ -89,8 +90,8 @@ final class RankMath {
 				}
 				continue;
 			}
-			$cached = SegmentCache::get( $cache_key );
-			if ( is_string( $cached ) ) {
+			$cached = $fresh ? null : SegmentCache::get( $cache_key );
+			if ( is_string( $cached ) && TranslationQuality::check_segment( $segment, $cached, $mode )['ok'] ) {
 				++$hits;
 				$resolved[ $segment['id'] ] = $cached;
 				$seen[ $cache_key ]         = array( 'cached' => $cached );
@@ -105,10 +106,10 @@ final class RankMath {
 		$completion = 0;
 		$requests   = 0;
 		if ( array() !== $pending ) {
-			if ( FakeProvider::enabled() ) {
+			if ( Translator::MODE_FAKE === $mode ) {
 				foreach ( $pending as $segment ) {
 					$translated = FakeProvider::translate( $segment['text'] );
-					SegmentCache::put( $segment['cache_key'], $translated );
+					if ( ! $fresh && ! $term ) { SegmentCache::put( $segment['cache_key'], $translated ); }
 					$resolved[ $segment['id'] ] = $translated;
 				}
 			} else {
@@ -136,10 +137,11 @@ final class RankMath {
 						return self::fail( 'missing_segment', __( 'Thiếu segment SEO trong kết quả dịch.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
 					}
 					$model_text = $result['segments'][ $segment['id'] ];
-					if ( null === Segments::restore( $model_text, $segment['placeholders'] ) ) {
+					if ( ! TranslationQuality::check_segment( $segment, $model_text, $mode )['ok'] ) {
+					JobLog::placeholder( $segment, $model_text, 'rank_math' );
 						return self::fail( 'placeholder_changed', __( 'Placeholder SEO bị đổi sau dịch.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
 					}
-					SegmentCache::put( $segment['cache_key'], $model_text );
+					if ( ! $fresh ) { SegmentCache::put( $segment['cache_key'], $model_text ); }
 					$resolved[ $segment['id'] ] = $model_text;
 				}
 			}

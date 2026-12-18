@@ -115,11 +115,13 @@ final class ChatClient {
 			$payload['response_format'] = array( 'type' => 'json_object' );
 		}
 
+		JobLog::note( array( 'model' => $settings['model'], 'json_mode' => isset( $payload['response_format'] ) ) );
 		$result = self::send( $payload );
 		if ( ! $result['ok'] ) {
 			return self::failure( $result['code'], $result['message'], $result['prompt_tokens'], $result['completion_tokens'], $result['requests'] );
 		}
 
+		JobLog::note( array( 'phase' => 'decode_segments', 'response_bytes' => strlen( $result['content'] ), 'response_sha256' => hash( 'sha256', $result['content'] ) ) );
 		$parsed = self::decode_segments( $result['content'] );
 		if ( null === $parsed ) {
 			$message = self::looks_truncated( $result['content'] )
@@ -129,6 +131,7 @@ final class ChatClient {
 			return self::failure( 'invalid_json', $message, $result['prompt_tokens'], $result['completion_tokens'], $result['requests'] );
 		}
 
+		JobLog::note( array( 'phase' => 'validate_segments', 'received_count' => count( $parsed ) ) );
 		$mismatch = self::segment_id_mismatch( $parsed, $segments );
 		if ( null !== $mismatch ) {
 			return self::failure( $mismatch['code'], $mismatch['message'], $result['prompt_tokens'], $result['completion_tokens'], $result['requests'] );
@@ -318,6 +321,7 @@ final class ChatClient {
 
 			++$requests;
 			$response = null;
+			$started = microtime( true );
 			try {
 				$response = wp_remote_post(
 					$url,
@@ -335,6 +339,7 @@ final class ChatClient {
 				);
 			} catch ( \Throwable $e ) {
 				$crash = self::transport_failure( 'crash_after_send', __( 'Crash sau khi có thể đã gửi request. Kết quả chưa xác định.', 'trans' ) );
+				JobLog::http( $attempt, 0, 'crash_after_send', $started );
 				$crash['requests'] = $requests;
 				BatchBudget::after_http( $attempt_id, $crash );
 
@@ -342,6 +347,7 @@ final class ChatClient {
 			}
 
 			$last             = self::interpret( $response );
+			JobLog::http( $attempt, is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response ), $last['code'], $started, $last );
 			$last['requests'] = $requests;
 			BatchBudget::after_http( $attempt_id, $last );
 
@@ -403,16 +409,23 @@ final class ChatClient {
 			return self::transport_failure( 'server', __( 'API trả lỗi máy chủ.', 'trans' ) );
 		}
 
-		$body = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		$raw = (string) wp_remote_retrieve_body( $response );
+		$body = json_decode( $raw, true );
 		if ( ! is_array( $body ) ) {
+			JobLog::note( array( 'phase' => 'http_json' ) + ( json_last_error()
+				? JsonDiagnostic::inspect( $raw )
+				: array( 'reason' => 'invalid_envelope', 'path' => '$', 'actual' => get_debug_type( $body ) ) ) );
 			return self::transport_failure( 'invalid_json', __( 'API không trả JSON.', 'trans' ) );
 		}
 		if ( $status >= 400 ) {
 			return self::transport_failure( self::error_code( $status, $body ), self::error_message( $status, $body ) );
 		}
 
+		$finish = $body['choices'][0]['finish_reason'] ?? null;
+		JobLog::note( array( 'finish_reason' => in_array( $finish, array( 'length', 'stop', 'content_filter', 'tool_calls', 'function_call' ), true ) ? $finish : 'unknown' ) );
 		$content = $body['choices'][0]['message']['content'] ?? null;
 		if ( ! is_string( $content ) ) {
+			JobLog::note( array( 'phase' => 'http_json', 'reason' => 'invalid_content', 'path' => '$.choices[0].message.content', 'actual' => get_debug_type( $content ), 'expected' => 'string' ) );
 			return self::transport_failure( 'invalid_json', __( 'JSON thiếu nội dung Chat Completions.', 'trans' ) );
 		}
 
@@ -479,21 +492,38 @@ final class ChatClient {
 		$start = strpos( $json, '{' );
 		$end   = strrpos( $json, '}' );
 		if ( false === $start || false === $end || $end < $start ) {
+			json_decode( $json );
+			JobLog::note( json_last_error() ? JsonDiagnostic::inspect( $json ) : array( 'reason' => 'no_complete_json_object' ) );
 			return null;
 		}
 		$decoded = json_decode( substr( $json, $start, $end - $start + 1 ), true );
 		if ( ! is_array( $decoded ) || ! isset( $decoded['segments'] ) || ! is_array( $decoded['segments'] ) ) {
+			if ( json_last_error() ) {
+				// Include the tail after the last nested brace to locate truncated strings.
+				JobLog::note( array( 'scope' => 'from_first_brace' ) + JsonDiagnostic::inspect( substr( $json, $start ) ) );
+			} else {
+				JobLog::note( array( 'reason' => 'missing_or_invalid_segments_array', 'path' => '$.segments', 'expected' => 'array',
+					'actual' => array_key_exists( 'segments', $decoded ) ? get_debug_type( $decoded['segments'] ) : 'missing' ) );
+			}
 			return null;
 		}
 
 		$mapped = array();
+		$first = array();
 		foreach ( $decoded['segments'] as $segment ) {
 			if ( ! is_array( $segment ) || ! isset( $segment['id'], $segment['text'] ) || ! is_string( $segment['id'] ) || ! is_string( $segment['text'] ) ) {
+				$field = is_string( $segment['id'] ?? null ) ? 'text' : 'id';
+				JobLog::note( array( 'reason' => 'invalid_id_or_text', 'row' => count( $mapped ) + 1,
+					'path' => '$.segments[' . count( $mapped ) . ']' . ( is_array( $segment ) ? '.' . $field : '' ),
+					'expected' => is_array( $segment ) ? 'string' : 'object',
+					'actual' => ! is_array( $segment ) ? get_debug_type( $segment ) : ( array_key_exists( $field, $segment ) ? get_debug_type( $segment[ $field ] ) : 'missing' ) ) );
 				return null;
 			}
 			if ( isset( $mapped[ $segment['id'] ] ) ) {
+				JobLog::note( array( 'reason' => 'duplicate_id', 'first_row' => $first[ $segment['id'] ], 'row' => count( $mapped ) + 1 ) );
 				return null;
 			}
+			$first[ $segment['id'] ] = count( $mapped ) + 1;
 			$mapped[ $segment['id'] ] = $segment['text'];
 		}
 
@@ -513,6 +543,7 @@ final class ChatClient {
 		foreach ( $expected as $id => $unused ) {
 			unset( $unused );
 			if ( ! isset( $parsed[ $id ] ) ) {
+				JobLog::note( array( 'reason' => 'missing_id', 'segment_id' => $id ) );
 				return array(
 					'code'    => 'missing_segment',
 					'message' => __( 'Thiếu segment trong kết quả dịch. Chưa ghi đè bản đích.', 'trans' ),
@@ -522,6 +553,7 @@ final class ChatClient {
 		foreach ( $parsed as $id => $unused ) {
 			unset( $unused );
 			if ( ! isset( $expected[ $id ] ) ) {
+				JobLog::note( array( 'reason' => 'unexpected_id', 'row' => array_search( $id, array_keys( $parsed ), true ) + 1 ) );
 				return array(
 					'code'    => 'invalid_json',
 					'message' => __( 'Kết quả dịch có ID thừa hoặc không khớp. Chưa ghi đè bản đích.', 'trans' ),

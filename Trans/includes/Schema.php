@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class Schema {
 
-	public const VERSION = 9;
+	public const VERSION = 14;
 
 	public const OPTION = 'trans_schema_version';
 
@@ -72,6 +72,31 @@ final class Schema {
 		return $wpdb->prefix . 'trans_queue_groups';
 	}
 
+	public static function logs_table(): string {
+		global $wpdb;
+		return $wpdb->prefix . 'trans_job_logs';
+	}
+
+	public static function link_index_table(): string {
+		global $wpdb;
+		return $wpdb->prefix . 'trans_link_index';
+	}
+
+	public static function link_work_table(): string {
+		global $wpdb;
+		return $wpdb->prefix . 'trans_link_work';
+	}
+
+	public static function link_logs_table(): string {
+		global $wpdb;
+		return $wpdb->prefix . 'trans_link_logs';
+	}
+
+	public static function term_jobs_table(): string {
+		global $wpdb;
+		return $wpdb->prefix . 'trans_term_jobs';
+	}
+
 	public static function migrate(): void {
 		$installed = (int) get_option( self::OPTION, 0 );
 		if ( $installed > self::VERSION || ( $installed === self::VERSION && (int) get_option( 'trans_schema_verified' ) === self::VERSION ) ) {
@@ -99,6 +124,11 @@ final class Schema {
 		$batch_items = self::batch_items_table();
 		$attempts    = self::http_attempts_table();
 		$groups      = self::queue_groups_table();
+		$logs        = self::logs_table();
+		$link_index  = self::link_index_table();
+		$link_work   = self::link_work_table();
+		$link_logs   = self::link_logs_table();
+		$term_jobs = self::term_jobs_table();
 
 		$sql = "CREATE TABLE {$targets} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -263,7 +293,75 @@ final class Schema {
 			KEY job_id (job_id),
 			KEY proposal_id (proposal_id)
 		) {$charset};
-		CREATE TABLE {$attempts} (
+		CREATE TABLE {$logs} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			job_id bigint(20) unsigned NOT NULL,
+			attempt int(10) unsigned NOT NULL,
+			status varchar(24) NOT NULL,
+			code varchar(64) NOT NULL,
+			details text NOT NULL,
+			created_at datetime NOT NULL,
+			PRIMARY KEY  (id),
+			KEY job_history (job_id,id),
+			KEY created_at (created_at)
+		) {$charset};
+		CREATE TABLE {$link_index} (
+			post_id bigint(20) unsigned NOT NULL,
+			url_hash char(64) NOT NULL,
+			url text NOT NULL,
+			suggested_url text NOT NULL,
+			object_type varchar(32) NOT NULL DEFAULT '',
+			source_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			target_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			status varchar(24) NOT NULL,
+			reason text NOT NULL,
+			occurrences int(10) unsigned NOT NULL DEFAULT 1,
+			scan_token char(32) NOT NULL,
+			PRIMARY KEY  (post_id,url_hash),
+			KEY source_lookup (object_type,source_id,post_id),
+			KEY target_lookup (object_type,target_id,post_id),
+			KEY status_post (status,post_id)
+		) {$charset};
+		CREATE TABLE {$link_work} (
+			post_id bigint(20) unsigned NOT NULL,
+			due_at datetime NOT NULL,
+			generation bigint(20) unsigned NOT NULL DEFAULT 1,
+			mode tinyint(1) unsigned NOT NULL DEFAULT 1,
+			PRIMARY KEY  (post_id),
+			KEY due_post (due_at,post_id)
+		) {$charset};
+		CREATE TABLE {$link_logs} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			post_id bigint(20) unsigned NOT NULL,
+			code varchar(40) NOT NULL,
+			details text NOT NULL,
+			created_at datetime NOT NULL,
+			PRIMARY KEY  (id),
+			KEY created_at (created_at),
+			KEY post_history (post_id,id)
+		) {$charset};
+		CREATE TABLE {$term_jobs} (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            source_id bigint(20) unsigned NOT NULL,
+            active_source bigint(20) unsigned NULL,
+            target_id bigint(20) unsigned NOT NULL DEFAULT 0,
+            requester bigint(20) unsigned NOT NULL,
+            taxonomy varchar(32) NOT NULL,
+            status varchar(20) NOT NULL,
+            source_hash char(64) NOT NULL,
+            target_hash char(64) NOT NULL DEFAULT '',
+            provider_fingerprint varchar(64) NOT NULL,
+            fresh tinyint(1) NOT NULL DEFAULT 0,
+            map_cursor bigint(20) unsigned NOT NULL DEFAULT 0,
+            code varchar(64) NOT NULL DEFAULT '',
+            details longtext NOT NULL,
+            updated_at datetime NOT NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY active_source (active_source),
+            KEY status_id (status,id),
+            KEY source_history (source_id,id)
+        ) {$charset};
+        CREATE TABLE {$attempts} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 			attempt_id char(36) NOT NULL,
 			batch_id bigint(20) unsigned NOT NULL,
@@ -300,11 +398,14 @@ final class Schema {
 		self::ensure_column( $jobs, 'request_kind', 'varchar(24) NULL', 'group_id' );
 
 		// Never mark a partial installation as verified.
-		foreach ( array( $targets, $jobs, $groups, $cache, $proposals, $batches, $batch_items, $attempts ) as $table ) {
+		foreach ( array( $targets, $jobs, $groups, $cache, $proposals, $batches, $batch_items, $attempts, $logs, $link_index, $link_work, $link_logs, $term_jobs ) as $table ) {
 			$columns = $wpdb->get_col( "SHOW COLUMNS FROM `{$table}`" );
 			if ( empty( $columns )
 				|| ( $jobs === $table && array_diff( array( 'requested_by', 'group_id', 'request_kind' ), $columns ) )
-				|| ( $batches === $table && ! in_array( 'estimate_cursor', $columns, true ) ) ) {
+				|| ( $batches === $table && ! in_array( 'estimate_cursor', $columns, true ) )
+				|| ( $link_index === $table && array_diff( array( 'post_id', 'url_hash', 'reason', 'scan_token', 'status' ), $columns ) )
+				|| ( $term_jobs === $table && array_diff( array( 'active_source', 'target_hash', 'map_cursor', 'details' ), $columns ) )
+				|| ( $link_work === $table && array_diff( array( 'post_id', 'due_at', 'generation', 'mode' ), $columns ) ) ) {
 				return;
 			}
 		}

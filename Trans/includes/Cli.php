@@ -22,6 +22,34 @@ final class Cli {
 
 	public static function register(): void {
 		\WP_CLI::add_command( 'trans work', array( self::class, 'work' ) );
+		\WP_CLI::add_command( 'trans links', array( self::class, 'links' ) );
+	}
+
+	/**
+	 * Rà/đồng bộ link nội bộ, không dịch bằng AI.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--limit=<count>]
+	 * : Số bài tối đa mỗi lượt, 1–50 (mặc định 10).
+	 *
+	 * [--scan]
+	 * : Yêu cầu rà toàn bộ, giữ ý định đồng bộ đã có trong hàng chờ.
+	 *
+	 * [--sync]
+	 * : Yêu cầu đồng bộ toàn bộ link hợp lệ.
+	 */
+	public static function links( array $args, array $assoc ): void {
+		if ( ! LinkSync::ready() || ! Languages::resolve()->readiness()['ok'] ) {
+			\WP_CLI::error( 'Chưa sẵn sàng đồng bộ link (schema/Polylang).' );
+		}
+		if ( isset( $assoc['scan'], $assoc['sync'] ) ) {
+			\WP_CLI::error( 'Chỉ chọn một chế độ scan hoặc sync.' );
+		}
+		if ( isset( $assoc['scan'] ) || isset( $assoc['sync'] ) ) {
+			LinkSync::request_scan( isset( $assoc['sync'] ) ? LinkSync::MANUAL : LinkSync::SCAN );
+		}
+		\WP_CLI::log( sprintf( 'Đã xử lý %d tác vụ link.', LinkSync::run( (int) ( $assoc['limit'] ?? 10 ) ) ) );
 	}
 
 	/**
@@ -54,6 +82,9 @@ final class Cli {
 		$limit = isset( $assoc['limit'] ) ? (int) $assoc['limit'] : 5;
 		$limit = max( 1, min( 20, $limit ) );
 		$wait = max( 0, min( 300, (int) ( $assoc['wait'] ?? 0 ) ) );
+		self::maintain_links();
+		TermJobs::run();
+		$next_links = time() + 10;
 		if ( $wait > 0 ) {
 			global $wpdb;
 			$deadline = time() + $wait;
@@ -65,6 +96,11 @@ final class Cli {
 				$remaining = $deadline - time();
 				if ( $remaining <= 0 ) {
 					return;
+				}
+				if ( time() >= $next_links ) {
+					self::maintain_links();
+					TermJobs::run();
+					$next_links = time() + 10;
 				}
 				sleep( min( 2, $remaining ) );
 			}
@@ -84,4 +120,27 @@ final class Cli {
 			\WP_CLI::log( sprintf( 'job %d %s %s', $result['id'], $result['status'], $result['code'] ) );
 		}
 	}
+	private static function maintain_links(): void {
+		// A persistent CLI process may have cached the options before a new request arrived.
+		if ( wp_cache_supports( 'flush_runtime' ) ) {
+			wp_cache_flush_runtime();
+		} else {
+			foreach ( array( LinkSync::OPTION_REQUEST, LinkSync::OPTION_PROGRESS, LinkSync::OPTION_AUTO, 'notoptions' ) as $key ) {
+				wp_cache_delete( $key, 'options' );
+			}
+		}
+		try {
+			if ( LinkSync::due() ) {
+				LinkSync::run( 10 );
+			}
+			if ( time() - (int) get_option( 'trans_term_link_last_run', 0 ) >= 300 ) {
+				TermJobs::sync_links();
+				update_option( 'trans_term_link_last_run', time(), false );
+			}
+		} catch ( \Throwable $e ) {
+			// A link maintenance failure must never prevent translation from claiming work.
+			error_log( 'Trans: link maintenance runner failed (' . get_class( $e ) . ')' );
+		}
+	}
+
 }

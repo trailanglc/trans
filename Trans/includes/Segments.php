@@ -37,6 +37,7 @@ final class Segments {
 			}
 			$restored = self::restore( $translated[ $id ], $segment['placeholders'] );
 			if ( null === $restored ) {
+				JobLog::placeholder( $segment, $translated[ $id ], 'reassembly' );
 				return array(
 					'ok'   => false,
 					'code' => 'placeholder_changed',

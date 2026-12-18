@@ -277,6 +277,7 @@ $cat_post = trans_m2_track(
 pll_set_post_language( $cat_post, 'vi' );
 \Trans\Enqueue::attempt( $cat_post, $user_id );
 \Trans\Worker::run( 2 );
+\Trans\TermJobs::run();
 $cat_en_post = $map->translation( $cat_post, 'en' );
 trans_m2_assert( null !== $cat_en_post, 'bài danh mục có nháp' );
 if ( $cat_en_post ) {

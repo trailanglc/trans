@@ -142,6 +142,10 @@ final class Worker {
 	 * @return array{id: int, status: string, code: string}
 	 */
 	private static function process_claimed( array $job ): array {
+		return JobLog::track( $job, static fn() => self::run_claimed( $job ) );
+	}
+
+	private static function run_claimed( array $job ): array {
 		$requester = (int) ( $job['requested_by'] ?? 0 );
 		$batch_id  = (int) ( $job['batch_id'] ?? 0 );
 		$pushed    = false;
@@ -727,6 +731,9 @@ final class Worker {
 	 * @param array<string, mixed> $job
 	 */
 	private static function stop( array $job, string $status, string $code, string $error ): void {
+		if ( Jobs::COMPLETED !== $status ) {
+			JobLog::note( array( 'message' => $error ) );
+		}
 		Jobs::finish( $job, $status, $code, $error );
 	}
 

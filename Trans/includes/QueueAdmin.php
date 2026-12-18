@@ -42,6 +42,7 @@ final class QueueAdmin {
 			self::PAGE,
 			array( self::class, 'render' )
 		);
+		add_submenu_page( self::PAGE, 'Nhật ký lỗi dịch', 'Nhật ký lỗi', 'manage_options', 'trans-errors', array( JobLog::class, 'render' ) );
 	}
 
 	public static function enqueue( string $hook ): void {
@@ -115,7 +116,7 @@ final class QueueAdmin {
 	public static function current_tab(): string {
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( (string) wp_unslash( $_GET['tab'] ) ) : self::TAB_MISSING;
 
-		return self::TAB_QUEUE === $tab ? self::TAB_QUEUE : self::TAB_MISSING;
+		return in_array( $tab, array( self::TAB_QUEUE, 'terms' ), true ) ? $tab : self::TAB_MISSING;
 	}
 
 	/**
@@ -151,6 +152,7 @@ final class QueueAdmin {
 		}
 		if ( ! $paused ) {
 			Queue::activate_worker();
+			TermJobs::resume();
 		}
 		wp_safe_redirect( self::tab_url( self::TAB_QUEUE ) );
 		exit;
@@ -610,7 +612,10 @@ final class QueueAdmin {
 			'request_kind'     => $request_kind,
 			'kind'             => self::request_kind_label( $request_kind ),
 			'status'           => $status,
-			'status_label'     => self::status_label( $status, $retry_at, $result, $request_kind ),
+			'status_label'     => self::status_label(
+				$status, $retry_at, $result, $request_kind,
+				$can_edit_target ? (string) $targets[ $target_id ]['post_status'] : ''
+			),
 			'result_label'     => self::result_label( $result ),
 			'attempts'         => (int) ( $job['attempts'] ?? 0 ),
 			'updated_at'       => (string) ( $job['updated_at'] ?? '' ),
@@ -763,7 +768,19 @@ final class QueueAdmin {
 		return $map[ $code ] ?? '';
 	}
 
-	private static function status_label( string $status, string $retry_at, string $result_code = '', string $request_kind = '' ): string {
+	private static function status_label( string $status, string $retry_at, string $result_code = '', string $request_kind = '', string $target_status = '' ): string {
+		// The job result is historical. The English post can change after completion.
+		if ( Jobs::COMPLETED === $status && 'draft_created' === $result_code ) {
+			return match ( $target_status ) {
+				'publish' => __( 'Đã xuất bản', 'trans' ),
+				'future'  => __( 'Đã lên lịch', 'trans' ),
+				'pending' => __( 'Chờ duyệt', 'trans' ),
+				'private' => __( 'Riêng tư', 'trans' ),
+				'trash'   => __( 'Trong thùng rác', 'trans' ),
+				'draft'   => self::result_label( $result_code ),
+				default   => __( 'Đã dịch', 'trans' ),
+			};
+		}
 		$result = self::result_label( $result_code );
 		if ( Jobs::COMPLETED === $status && '' !== $result ) {
 			return $result;
@@ -879,6 +896,8 @@ final class QueueAdmin {
 		self::render_tabs( $tab );
 		if ( self::TAB_QUEUE === $tab ) {
 			self::render_queue_tab();
+		} elseif ( 'terms' === $tab ) {
+			TermAdmin::render();
 		} else {
 			self::render_missing_tab();
 		}
@@ -930,10 +949,11 @@ final class QueueAdmin {
 		echo '<a class="nav-tab' . ( self::TAB_QUEUE === $tab ? ' nav-tab-active' : '' ) . '" href="' . esc_url( self::tab_url( self::TAB_QUEUE ) ) . '">';
 		echo esc_html__( 'Hàng đợi', 'trans' );
 		echo '</a>';
-		echo '</nav>';
-	}
+		echo '<a class="nav-tab' . ( 'terms' === $tab ? ' nav-tab-active' : '' ) . '" href="' . esc_url( self::tab_url( 'terms' ) ) . '">Danh mục &amp; thẻ</a>';
+        echo '</nav>';
+    }
 
-	private static function render_missing_tab(): void {
+    private static function render_missing_tab(): void {
 		$type = isset( $_GET['post_type'] ) ? sanitize_key( (string) wp_unslash( $_GET['post_type'] ) ) : 'all';
 		$s    = isset( $_GET['s'] ) ? sanitize_text_field( (string) wp_unslash( $_GET['s'] ) ) : '';
 		$id   = isset( $_GET['id'] ) ? absint( wp_unslash( $_GET['id'] ) ) : 0;
@@ -1477,6 +1497,9 @@ final class QueueAdmin {
 			$html .= '<small class="trans-queue-error">' . esc_html( $error ) . '</small>';
 		} elseif ( 'cancelled' === (string) ( $p['result_code'] ?? '' ) && '' !== $error ) {
 			$html .= '<small class="trans-queue-tech">' . esc_html( $error ) . '</small>';
+		}
+		if ( current_user_can( 'manage_options' ) && ( $p['attempts'] > 1 || in_array( $p['status'], array( Jobs::FAILED, Jobs::RETRY, Jobs::CONFLICT, Jobs::STALE, Jobs::RECONCILE ), true ) ) ) {
+			$html .= '<small><a href="' . esc_url( JobLog::url( (int) $p['id'] ) ) . '">Xem nhật ký</a></small>';
 		}
 		unset( $code );
 

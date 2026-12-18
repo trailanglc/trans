@@ -418,6 +418,14 @@ $assert( str_contains( (string) ( $found_ui['status_label'] ?? '' ), 'Đã tạo
 $assert( str_contains( (string) ( $found_ui['source_secondary'] ?? '' ), 'Trang · #' ), 'ui_source_secondary' );
 $assert( 'Mở bản Anh' === (string) ( $found_ui['action_label'] ?? '' ), 'ui_action_open_en' );
 
+// Reuse the same job snapshot, as polling does when only the EN post changes.
+$ui_target = (int) $found_ui['target_id'];
+foreach ( array( 'publish' => 'Đã xuất bản', 'draft' => 'Đã tạo bản nháp' ) as $state => $label ) {
+	wp_update_post( array( 'ID' => $ui_target, 'post_status' => $state ) );
+	$updated = array_column( \Trans\QueueAdmin::rows_payload( $list_ui['rows'] ), null, 'id' );
+	$assert( $label === ( $updated[ $ui_q['job_id'] ]['status_label'] ?? '' ), 'ui_live_target_' . $state );
+}
+
 // Nguồn đã xóa.
 $del_id = $mk( 'Queue Deleted ' . $nonce );
 $dq     = \Trans\Enqueue::attempt( $del_id, $user_id );

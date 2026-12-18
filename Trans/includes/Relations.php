@@ -244,7 +244,7 @@ final class Relations {
 		$taxonomies = get_object_taxonomies( $source->post_type, 'names' );
 		foreach ( $taxonomies as $taxonomy ) {
 			if ( ! is_string( $taxonomy ) || ! is_taxonomy_hierarchical( $taxonomy ) && ! in_array( $taxonomy, array( 'category', 'post_tag' ), true ) ) {
-				if ( ! in_array( $taxonomy, array( 'category', 'post_tag', 'block_category' ), true ) ) {
+				if ( ! in_array( $taxonomy, array( 'category', 'post_tag', 'block_category', 'block_categories' ), true ) ) {
 					continue;
 				}
 			}
@@ -275,63 +275,16 @@ final class Relations {
 		return $warnings;
 	}
 
-	private static function ensure_term_translation( int $term_id, string $taxonomy ): int {
-		if ( ! function_exists( 'pll_get_term' ) || ! function_exists( 'pll_set_term_language' ) || ! function_exists( 'pll_save_term_translations' ) ) {
-			return 0;
-		}
-		$existing = pll_get_term( $term_id, SiteStatus::TARGET_SLUG );
-		if ( is_numeric( $existing ) && (int) $existing > 0 ) {
-			return (int) $existing;
-		}
-		$term = get_term( $term_id, $taxonomy );
-		if ( ! $term instanceof \WP_Term ) {
-			return 0;
-		}
-		$parent = 0;
-		if ( $term->parent > 0 ) {
-			$parent = self::ensure_term_translation( (int) $term->parent, $taxonomy );
-		}
-		$name = FakeProvider::enabled()
-			? FakeProvider::translate( $term->name )
-			: $term->name;
-		$created = wp_insert_term(
-			$name,
-			$taxonomy,
-			array(
-				'description' => (string) $term->description,
-				'parent'      => $parent,
-				'slug'        => sanitize_title( $name . '-en' ),
-			)
-		);
-		if ( is_wp_error( $created ) ) {
-			if ( 'term_exists' === $created->get_error_code() ) {
-				$found = (int) $created->get_error_data();
-				if ( $found > 0 ) {
-					pll_set_term_language( $found, SiteStatus::TARGET_SLUG );
-					pll_save_term_translations(
-						array(
-							SiteStatus::SOURCE_SLUG => $term_id,
-							SiteStatus::TARGET_SLUG => $found,
-						)
-					);
-
-					return $found;
-				}
-			}
-
-			return 0;
-		}
-		$new_id = (int) $created['term_id'];
-		pll_set_term_language( $new_id, SiteStatus::TARGET_SLUG );
-		pll_save_term_translations(
-			array(
-				SiteStatus::SOURCE_SLUG => $term_id,
-				SiteStatus::TARGET_SLUG => $new_id,
-			)
-		);
-
-		return $new_id;
-	}
+    private static function ensure_term_translation( int $term_id, string $taxonomy ): int {
+        if ( ! TermJobs::ready() || ! TermJobs::term( $term_id, $taxonomy, 'vi' ) ) { return 0; }
+        $existing = TermJobs::linked( $term_id, $taxonomy );
+        if ( $existing ) { return $existing; }
+        // Separate term jobs are explicit during Bulk to preserve its cost accounting.
+        if ( BatchExecution::current_batch_id() <= 0 ) {
+            TermJobs::enqueue_dependency( $term_id, $taxonomy, get_current_user_id() );
+        }
+        return 0;
+    }
 
 	/**
 	 * @return list<string>

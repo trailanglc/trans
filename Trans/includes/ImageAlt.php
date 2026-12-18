@@ -37,20 +37,18 @@ final class ImageAlt {
 		if ( ! $attachment instanceof \WP_Post ) {
 			return $attr;
 		}
-		$post = get_post();
-		if ( ! $post instanceof \WP_Post ) {
-			return $attr;
-		}
-		if ( function_exists( 'pll_get_post_language' ) ) {
-			$lang = pll_get_post_language( (int) $post->ID, 'slug' );
-			if ( is_string( $lang ) && '' !== $lang && SiteStatus::TARGET_SLUG !== $lang ) {
-				return $attr;
-			}
-		}
-		$map = get_post_meta( (int) $post->ID, self::META, true );
-		if ( ! is_array( $map ) ) {
-			return $attr;
-		}
+        $map = array();
+        $post = get_post();
+        if ( $post instanceof \WP_Post && ( ! function_exists( 'pll_get_post_language' ) || ! pll_get_post_language( (int) $post->ID, 'slug' ) || 'en' === pll_get_post_language( (int) $post->ID, 'slug' ) ) ) {
+            $map = get_post_meta( (int) $post->ID, self::META, true );
+        }
+        // Taxonomy archive description shortcodes reuse attachment IDs from VI, but never mutate media globally.
+        $term = get_queried_object();
+        if ( $term instanceof \WP_Term && function_exists( 'pll_get_term_language' ) && 'en' === pll_get_term_language( $term->term_id, 'slug' ) ) {
+            $term_map = get_term_meta( $term->term_id, self::META, true );
+            if ( is_array( $term_map ) ) { $map = ( is_array( $map ) ? $map : array() ) + $term_map; }
+        }
+        if ( ! is_array( $map ) ) { return $attr; }
 		$aid = (int) $attachment->ID;
 		$key = (string) $aid;
 		if ( ! array_key_exists( $aid, $map ) && ! array_key_exists( $key, $map ) ) {

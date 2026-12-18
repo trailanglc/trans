@@ -29,6 +29,12 @@ final class Plugin {
 			return;
 		}
 
+		add_action( 'admin_init', static function () {
+			if ( ! wp_doing_ajax() && current_user_can( 'manage_options' ) && ! get_option( 'trans_job_log_imported' ) ) {
+				JobLog::import_previous();
+			}
+		} );
+		add_action( 'wp_scheduled_delete', array( JobLog::class, 'prune' ) );
 		register_activation_hook( TRANS_FILE, array( Schema::class, 'repair' ) );
 		add_action( 'plugins_loaded', array( Schema::class, 'migrate' ), 20 );
 		add_action( 'plugins_loaded', array( Credentials::class, 'protect_stored' ), 21 );
@@ -94,6 +100,10 @@ final class Plugin {
 		Canonical::register();
 		EnLinkScan::register();
 		EnNav::register_cache_hooks();
+		LinkSync::register();
+		LinkAdmin::register();
+		TermJobs::register();
+		TermAdmin::register();
 		ImageAlt::register();
 
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {

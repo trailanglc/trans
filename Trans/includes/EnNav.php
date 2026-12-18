@@ -132,7 +132,7 @@ final class EnNav {
 
 		// Đã là bản EN publish.
 		if ( SiteStatus::TARGET_SLUG === $lang ) {
-			if ( 'publish' !== $post->post_status ) {
+			if ( 'publish' !== $post->post_status || '' !== (string) $post->post_password ) {
 				return array(
 					'status'      => self::STATUS_DRAFT,
 					'url'         => '',
@@ -217,7 +217,12 @@ final class EnNav {
 				'usable'      => false,
 			);
 		}
-		if ( 'publish' !== $en->post_status ) {
+		if ( SiteStatus::TARGET_SLUG !== $map->language( (int) $en->ID ) || $post->post_type !== $en->post_type ) {
+			return array_merge( self::empty_result( self::STATUS_WRONG_LANG ), array(
+				'object_type' => $post->post_type, 'source_id' => $source_id, 'object_id' => (int) $en->ID,
+			) );
+		}
+		if ( 'publish' !== $en->post_status || '' !== (string) $en->post_password ) {
 			return array(
 				'status'      => self::STATUS_DRAFT,
 				'url'         => '',
@@ -361,7 +366,7 @@ final class EnNav {
 		}
 
 		$en_lang = function_exists( 'pll_get_term_language' ) ? pll_get_term_language( $en_id ) : SiteStatus::TARGET_SLUG;
-		if ( is_string( $en_lang ) && SiteStatus::TARGET_SLUG !== $en_lang ) {
+		if ( SiteStatus::TARGET_SLUG !== $en_lang ) {
 			return array(
 				'status'      => self::STATUS_WRONG_LANG,
 				'url'         => '',
@@ -519,6 +524,17 @@ final class EnNav {
 		// /en hoặc /en/ (prefix ngôn ngữ) cũng là home đích.
 		$en_home_urls[] = untrailingslashit( home_url( '/' . SiteStatus::TARGET_SLUG ) );
 		$en_home_urls   = array_values( array_unique( array_filter( $en_home_urls ) ) );
+		$route_query = array();
+		parse_str( $query, $route_query );
+		if ( isset( $route_query['p'] ) || isset( $route_query['page_id'] ) || isset( $route_query['attachment_id'] ) ) {
+			$post_id = url_to_postid( $url );
+			if ( $post_id > 0 ) {
+				// The EN permalink contains its own routing parameters.
+				$extra = array_filter( explode( '&', $query ), static fn( $part ) => ! preg_match( '/^(?:p|page_id|attachment_id)=/', $part ) );
+				return self::append_query_fragment( self::resolve_post( $post_id ), implode( '&', $extra ), $frag );
+			}
+			return self::empty_result();
+		}
 		$is_home_path   = '/' === $url || '' === $path_only || '/' === $path_only
 			|| '/' . SiteStatus::TARGET_SLUG === $path_only
 			|| in_array( $path_url, $en_home_urls, true );
@@ -531,7 +547,8 @@ final class EnNav {
 		if ( $post_id <= 0 && '' !== $path ) {
 			$scheme    = isset( $parts['scheme'] ) ? (string) $parts['scheme'] : ( is_ssl() ? 'https' : 'http' );
 			$host_part = '' !== $link_host ? $link_host : $home_host;
-			$post_id   = url_to_postid( $scheme . '://' . $host_part . $path );
+			$port = $parts['port'] ?? wp_parse_url( home_url(), PHP_URL_PORT );
+			$post_id = url_to_postid( $scheme . '://' . $host_part . ( $port ? ':' . $port : '' ) . $path );
 		}
 		if ( $post_id > 0 ) {
 			return self::append_query_fragment( self::resolve_post( $post_id ), $query, $frag );
@@ -824,8 +841,8 @@ final class EnNav {
 			return $resolved;
 		}
 		$built = $resolved['url'];
-		if ( '' !== $query && ! str_contains( $built, '?' ) ) {
-			$built .= '?' . $query;
+		if ( '' !== $query ) {
+			$built .= ( str_contains( $built, '?' ) ? '&' : '?' ) . $query;
 		}
 		if ( '' !== $frag ) {
 			$built .= '#' . $frag;
@@ -847,33 +864,32 @@ final class EnNav {
 			}
 		}
 
+		$slug = trim( basename( untrailingslashit( $path ) ), '/' );
+		if ( '' === $slug ) {
+			return null;
+		}
+		$matches = array();
 		foreach ( $taxonomies as $taxonomy ) {
-			$tax = get_taxonomy( $taxonomy );
-			if ( ! $tax || empty( $tax->rewrite['slug'] ) && ! $tax->query_var ) {
-				// Vẫn thử get_term_by slug từ path cuối.
-			}
-			$slug = trim( basename( untrailingslashit( $path ) ), '/' );
-			if ( '' === $slug ) {
+			$terms = get_terms( array( 'taxonomy' => $taxonomy, 'slug' => $slug, 'hide_empty' => false, 'lang' => '' ) );
+			if ( is_wp_error( $terms ) || ! is_array( $terms ) ) {
 				continue;
 			}
-			$term = get_term_by( 'slug', $slug, $taxonomy );
-			if ( $term instanceof \WP_Term ) {
+			foreach ( $terms as $term ) {
+				if ( ! $term instanceof \WP_Term ) {
+					continue;
+				}
 				$link = get_term_link( $term );
-				if ( ! is_wp_error( $link ) ) {
-					$a = untrailingslashit( (string) wp_parse_url( $link, PHP_URL_PATH ) );
-					$b = untrailingslashit( $path );
-					// So path; cho phép prefix ngôn ngữ Polylang (/en/...).
-					if ( $a === $b || str_ends_with( $b, $a ) || str_ends_with( $a, '/' . $slug ) && str_ends_with( $b, '/' . $slug ) ) {
-						return array(
-							'term_id'  => (int) $term->term_id,
-							'taxonomy' => $taxonomy,
-						);
-					}
+				if ( is_wp_error( $link ) ) {
+					continue;
+				}
+				$a = untrailingslashit( rawurldecode( (string) wp_parse_url( $link, PHP_URL_PATH ) ) );
+				$b = untrailingslashit( rawurldecode( $path ) );
+				if ( $a === $b ) {
+					$matches[] = array( 'term_id' => (int) $term->term_id, 'taxonomy' => $taxonomy );
 				}
 			}
 		}
-
-		return null;
+		return 1 === count( $matches ) ? $matches[0] : null;
 	}
 
 	/**

@@ -1,0 +1,32 @@
+.trans-links { max-width: 1440px; }
+.trans-links h2 { margin: 0; font-size: 16px; }
+.trans-links-panel { background: #fff; border: 1px solid #dcdcde; border-radius: 6px; margin: 16px 0; padding: 18px; }
+.trans-links-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.trans-links-toolbar p { color: #646970; margin: 6px 0 0; }
+.trans-links-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.trans-links-actions form { margin: 0; }
+.trans-links-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.trans-links-stat { background: #fff; border: 1px solid #dcdcde; border-radius: 6px; padding: 14px; text-decoration: none; color: #50575e; display: flex; flex-direction: column; gap: 8px; }
+.trans-links-stat:hover, .trans-links-stat.is-selected { border-color: #2271b1; color: #1d2327; }
+.trans-links-stat strong { font-size: 25px; color: #1d2327; }
+.trans-links-filters { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 16px 0; }
+.trans-links-filters a.current { font-weight: 600; color: #1d2327; text-decoration: none; }
+.trans-links-table { table-layout: fixed; }
+.trans-links-table th:first-child { width: 23%; }
+.trans-links-table th:last-child { width: 19%; }
+.trans-links-table code, .trans-links-log code { overflow-wrap: anywhere; white-space: normal; font-size: 12px; }
+.trans-links-table td { overflow-wrap: anywhere; }
+.trans-link-badge { display: inline-block; background: #f0f0f1; color: #50575e; padding: 3px 7px; border-radius: 4px; font-weight: 600; font-size: 12px; }
+.trans-link-badge.is-correct { background: #e7f5eb; color: #176534; }
+.trans-link-badge.is-ready { background: #e6f2ff; color: #135e96; }
+.trans-link-badge.is-draft_en, .trans-link-badge.is-missing_en { background: #fcf2db; color: #855b00; }
+.trans-link-badge.is-unknown, .trans-link-badge.is-wrong_lang, .trans-link-badge.is-ambiguous { background: #fce9e9; color: #9c2525; }
+.trans-links-pagination { justify-content: flex-end; margin-top: 12px; }
+.trans-links-log { border-top: 1px solid #dcdcde; padding: 12px 0; }
+.trans-links-log summary, .trans-links-panel summary { cursor: pointer; }
+@media (max-width: 782px) {
+  .trans-links-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trans-links-panel { padding: 12px; }
+  .trans-links-table { table-layout: auto; }
+  .trans-links-table th { font-size: 12px; }
+}

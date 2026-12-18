@@ -42,6 +42,17 @@ final class Translator {
 	 * }
 	 */
 	public static function translate_post( \WP_Post $post, string $mode = self::MODE_LIVE, bool $fresh = false ): array {
+		$fields = array(
+			'title'   => (string) $post->post_title,
+			'excerpt' => (string) $post->post_excerpt,
+			'content' => (string) $post->post_content,
+		);
+		$media  = ImageAlt::collect_media_segments( $post );
+		return self::translate_fields( $fields, $media, $mode, $fresh );
+	}
+
+	/** Shared structural pipeline for posts and taxonomy descriptions. */
+	public static function translate_fields( array $fields, array $media = array( 'segments' => array(), 'map' => array() ), string $mode = self::MODE_LIVE, bool $fresh = false ): array {
 		$mode = self::MODE_FAKE === $mode ? self::MODE_FAKE : self::MODE_LIVE;
 		if ( self::MODE_FAKE === $mode && ! FakeProvider::enabled() ) {
 			return self::failure(
@@ -56,12 +67,6 @@ final class Translator {
 		}
 
 		Schema::migrate();
-		$fields = array(
-			'title'   => (string) $post->post_title,
-			'excerpt' => (string) $post->post_excerpt,
-			'content' => (string) $post->post_content,
-		);
-		$media  = ImageAlt::collect_media_segments( $post );
 		$batch  = array_merge(
 			Segments::collect( $fields['title'], $fields['excerpt'], $fields['content'] ),
 			$media['segments']
@@ -97,6 +102,7 @@ final class Translator {
 					continue;
 				}
 				// Cache cũ không đạt kiểm tra → coi như miss, không dùng.
+				JobLog::note( array( 'cache_rejected' => array( 'segment_id' => $segment['id'], 'code' => $quality['code'] ) ) );
 			}
 			$segment['cache_key'] = $key;
 			$pending[]            = $segment;
@@ -120,7 +126,8 @@ final class Translator {
 				$resolved[ $segment['id'] ] = $model_text;
 			}
 		} else {
-			foreach ( self::chunks( $pending ) as $chunk ) {
+			foreach ( self::chunks( $pending ) as $index => $chunk ) {
+				JobLog::start_chunk( $index + 1, $chunk );
 				$glossary = Glossary::relevant( $chunk );
 				$result   = ChatClient::translate( $chunk, $glossary );
 				$prompt     += $result['prompt_tokens'];
@@ -136,16 +143,21 @@ final class Translator {
 					$model_text = $result['segments'][ $segment['id'] ];
 					$quality    = TranslationQuality::check_segment( $segment, $model_text, $mode );
 					if ( ! $quality['ok'] ) {
+						JobLog::note( array( 'segment_id' => $segment['id'], 'origin' => 'api' ) );
+						if ( TranslationQuality::PLACEHOLDER === $quality['code'] ) {
+							JobLog::placeholder( $segment, $model_text, 'api' );
+						}
 						return self::failure( $quality['code'], $quality['message'], $prompt, $completion, count( $batch ), $hits, $requests );
 					}
 					if ( ! $fresh ) {
-					SegmentCache::put( $segment['cache_key'], $model_text );
-				}
+						SegmentCache::put( $segment['cache_key'], $model_text );
+					}
 					$resolved[ $segment['id'] ] = $model_text;
 				}
 			}
 		}
 
+		JobLog::note( array( 'phase' => 'reassembly' ) );
 		foreach ( $aliases as $id => $leader ) {
 			if ( ! isset( $resolved[ $leader ] ) ) {
 				return self::failure( TranslationQuality::MISSING, __( 'Thiếu segment trong kết quả dịch. Chưa ghi đè bản đích.', 'trans' ), $prompt, $completion, count( $batch ), $hits, $requests );
@@ -418,6 +430,7 @@ final class Translator {
 	 * @return array{ok: bool, code: string, message: string, title: string, excerpt: string, content: string, prompt_tokens: int, completion_tokens: int, segments: int, cache_hits: int, http_requests: int, warnings: list<string>, attachment_alts: array<int, string>, mode: string}
 	 */
 	private static function failure( string $code, string $message, int $prompt, int $completion, int $segments, int $hits, int $requests ): array {
+		JobLog::note( array( 'prompt_tokens' => $prompt, 'completion_tokens' => $completion, 'segments' => $segments, 'cache_hits' => $hits, 'http_requests' => $requests ) );
 		return array(
 			'ok'                => false,
 			'code'              => $code,

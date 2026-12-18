@@ -378,3 +378,22 @@ docker compose exec -T wordpress ls -ld /var/www/html/wp-content/plugins/Trans
 6. Trên Agnes: **Lưu nhãn EN** (CTA/TOC); **Làm mới đích link**; **Kiểm tra link tiếng Anh**; proposal/chỉnh caption bài EN đã có; xuất bản trang/term EN còn thiếu.
 
 Mỗi mốc bàn giao kèm phiên bản đã kiểm thử, kết quả đạt/chưa đạt, thay đổi schema/policy và cách chạy lại.
+
+## Internal link maintenance
+
+- Trans → Link nội bộ has a persisted per-post URL index (schema 12), status counts, paginated rows, a 30-day change log, scan-only, full sync and an automatic toggle.
+- WP-Cron reacts to post/term/Polylang mapping changes via indexed dependency IDs, with a five-minute watchdog and a bounded daily inventory sweep (50 IDs per seed, 10 work items and approximately five seconds per execution by default).
+- Missing, unpublished, ambiguous or unknown destinations retain their current URL. Historic identities can recover old permalinks when the URL no longer resolves. No URL is inferred from an English prefix or a slug suffix. The parser changes anchors and supported Flatsome URL attributes, leaving text, images, external URLs, anchors, comments and code alone.
+- Link maintenance checks the current target language/status, skips active editor locks and active translations/proposals, and updates post content with an optimistic compare-and-swap. Other post columns, including publication status and slug, stay untouched. WordPress revisions and object cache are refreshed; LiteSpeed is purged for the affected post (once for shared UX blocks per batch). Other page-cache integrations can subscribe to `trans_internal_links_updated`.
+- Production: system cron should run WP-Cron every minute, including if automatic WordPress cron is disabled. Alternatively schedule `wp trans links --limit=10` independently from `wp trans work`. The existing CLI translation supervisor also checks due link tasks before running and every ten seconds while idle or paused. The Link nội bộ page supplies authenticated bounded background requests as a fallback for unavailable loopback. `wp trans links --scan` and `--sync` request a full pass; subsequent invocations continue pending work. Link maintenance does not use translation API credentials or block on a paused translation worker.
+- Regression: `php tests/link-content-runner.php` (set `WP_ROOT` to a WordPress installation if needed); test database: `wp eval-file wp-content/plugins/Trans/tests/link-sync-runner.php`.
+
+## Dịch danh mục & thẻ (schema 14)
+
+- Tab Hàng đợi → Danh mục & thẻ quản lý taxonomy riêng (không dùng post ID làm term ID). Các taxonomy bật Polylang mới được xử lý.
+- Dùng Translator chung cho tên, HTML description, caption, alt inline và alt attachment; chuyển Rank Math term meta, giữ biến SEO. Bản dịch taxonomy có hiệu lực ngay khi lưu (WordPress không có trạng thái draft cho term).
+- Job riêng durable, unique active_source, global DB advisory lock và kiểm tra fingerprint nguồn/đích/provider trước khi lưu. Dịch trực tiếp không lệ thuộc bật/tắt cron; job nền theo công tắc worker chung, WP-Cron watchdog và CLI. Nhật ký kỹ thuật lưu cùng lịch sử term jobs.
+- Tạo mới slug từ tên dịch; sửa/dịch lại giữ ID và slug EN. Bản EN mồ côi chỉ được nhận sau khi admin chọn và xác minh chưa liên kết VI khác. Không nhận term_exists làm bản dịch.
+- Dịch cha trước con. Worker bài viết chỉ ánh xạ term EN đã liên kết hoặc xếp dependency một lần ngoài Bulk; không phát sinh phí ngoài budget Bulk. Sau khi term dịch xong, gắn bổ sung cho các bản EN liên quan theo lô 100, không xóa gán thủ công.
+- Rà link description EN theo cursor (30 term/lượt watchdog); chỉ URL xác nhận, compare-and-swap description, giữ link chưa có đích. Hỗ trợ CLI khi WP-Cron bị tắt.
+- Test tích hợp: `wp eval-file wp-content/plugins/Trans/tests/term-translation-runner.php` trên DB test với Polylang vi/en; fixture kiểm tra sửa orphan, giữ ID/slug, dịch description + SEO, dedupe, conflict, tạo mới.

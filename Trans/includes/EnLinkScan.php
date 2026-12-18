@@ -438,7 +438,11 @@ final class EnLinkScan {
 			echo '<p>' . esc_html__( 'Đây là UX Block EN — sửa link tại đây sẽ ảnh hưởng mọi trang nhúng block này.', 'trans' ) . '</p>';
 		}
 
-		echo '<p><a class="button" href="' . esc_url( $preview_url ) . '">' . esc_html__( 'Rà link nội bộ', 'trans' ) . '</a></p>';
+		echo '<p><a class="button" href="' . esc_url( $preview_url ) . '">' . esc_html__( 'Rà link nội bộ', 'trans' ) . '</a>';
+		if ( current_user_can( 'manage_options' ) ) {
+			echo ' <a href="' . esc_url( LinkAdmin::url() ) . '">Quản lý link nội bộ toàn site</a>';
+		}
+		echo '</p>';
 
 		if ( ! is_array( $preview ) ) {
 			echo '</div>';
