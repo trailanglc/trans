@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Trans
  * Description: Tạo bản nháp tiếng Anh cho bài Classic Editor qua Chat Completions. FakeProvider chỉ dùng khi bootstrap kiểm thử (không bật bằng env vận hành).
- * Version: 0.5.0
+ * Version: 0.5.1
  * Requires at least: 6.8
  * Requires PHP: 8.3
  * Author: Thạch Thần Thánh
@@ -21,7 +21,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TRANS_VERSION', '0.5.0' );
+define( 'TRANS_VERSION', '0.5.1' );
 define( 'TRANS_FILE', __FILE__ );
 define( 'TRANS_POLICY_VERSION', 'm3.api.4' );
 
@@ -67,6 +67,7 @@ require_once __DIR__ . '/includes/BatchExecution.php';
 require_once __DIR__ . '/includes/BatchBudget.php';
 require_once __DIR__ . '/includes/EnNav.php';
 require_once __DIR__ . '/includes/Canonical.php';
+require_once __DIR__ . '/includes/CategoryPermalinks.php';
 require_once __DIR__ . '/includes/EnLinkScan.php';
 require_once __DIR__ . '/includes/LinkContent.php';
 require_once __DIR__ . '/includes/LinkSync.php';
@@ -77,6 +78,7 @@ require_once __DIR__ . '/includes/MenuSync.php';
 require_once __DIR__ . '/includes/MenuFrontend.php';
 require_once __DIR__ . '/includes/FooterSync.php';
 require_once __DIR__ . '/includes/ThemeChromeLabels.php';
+require_once __DIR__ . '/includes/FrontendLabels.php';
 require_once __DIR__ . '/includes/ThemeChromeAdmin.php';
 require_once __DIR__ . '/includes/Cli.php';
 require_once __DIR__ . '/includes/Plugin.php';

@@ -10,6 +10,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 use Trans\LinkSync;
 use Trans\Schema;
 
+// WP-CLI eval-file executes in a function scope, not the global scope.
+global $wpdb;
+
 if ( ! LinkSync::ready() || ! Trans\Languages::resolve()->readiness()['ok'] ) {
 	throw new RuntimeException( 'Trans schema and Polylang VI/EN are required.' );
 }
@@ -114,3 +117,5 @@ try {
 		wp_delete_term( $id, 'category' );
 	}
 }
+
+echo "PASS link-sync-runner\n";

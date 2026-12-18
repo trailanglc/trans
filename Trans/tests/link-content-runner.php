@@ -25,6 +25,7 @@ function esc_attr( $value ) { return htmlspecialchars( $value, ENT_QUOTES | ENT_
 function esc_url( $value ) { return esc_attr( $value ); }
 function wp_parse_url( $value, $component = -1 ) { return parse_url( $value, $component ); }
 function trailingslashit( $value ) { return rtrim( $value, '/' ) . '/'; }
+function get_option( $key ) { return 'http://localhost:8080'; }
 function home_url( $path = '/' ) { return 'http://localhost:8080' . $path; }
 require_once dirname( __DIR__ ) . '/includes/EnNav.php';
 require_once dirname( __DIR__ ) . '/includes/LinkContent.php';

@@ -30,6 +30,9 @@ final class Worker {
 	private static array $claims = array();
 
 	public static function renew_claims(): bool {
+		if ( class_exists( TermJobs::class ) && ! TermJobs::active_claim_valid() ) {
+			return false;
+		}
 		foreach ( self::$claims as $id => $token ) {
 			if ( ! Jobs::renew_claim( $id, $token ) ) {
 				return false;
@@ -75,31 +78,31 @@ final class Worker {
 		$results   = array();
 		Queue::mark_runner( Queue::detect_runner_source() );
 
-		for ( $index = 0; $index < $limit; $index++ ) {
-			if ( time() >= $deadline || Queue::paused() ) {
-				break;
+		try {
+			for ( $index = 0; $index < $limit; $index++ ) {
+				if ( time() >= $deadline || Queue::paused() ) {
+					break;
+				}
+				$job = Jobs::claim();
+				if ( null === $job ) {
+					break;
+				}
+				// wp-cron removes single events before executing them. Arm recovery before HTTP.
+				self::arm_recovery();
+				try {
+					$results[] = self::process_claimed( $job );
+				} catch ( WorkerInterrupt $interrupt ) {
+					$results[] = array(
+						'id'     => (int) $job['id'],
+						'status' => 'interrupted',
+						'code'   => $interrupt->getMessage(),
+					);
+				}
 			}
-			$job = Jobs::claim();
-			if ( null === $job ) {
-				break;
-			}
-			// wp-cron removes single events before executing them. Arm recovery before HTTP.
-			if ( wp_doing_cron() && ! wp_next_scheduled( Queue::CRON_HOOK ) ) {
-				wp_schedule_single_event( time() + Jobs::lease_seconds() + 1, Queue::CRON_HOOK );
-			}
-			try {
-				$results[] = self::process_claimed( $job );
-			} catch ( WorkerInterrupt $interrupt ) {
-				BatchExecution::end();
-				$results[] = array(
-					'id'     => (int) $job['id'],
-					'status' => 'interrupted',
-					'code'   => $interrupt->getMessage(),
-				);
-			}
-		}
 
-		Queue::schedule_if_needed();
+		} finally {
+			Queue::schedule_if_needed();
+		}
 
 		return $results;
 	}
@@ -121,19 +124,22 @@ final class Worker {
 		}
 		Queue::mark_runner( Queue::detect_runner_source() );
 		try {
-			$done = self::process_claimed( $job );
-			Queue::schedule_if_needed();
-
-			return $done;
+			self::arm_recovery();
+			return self::process_claimed( $job );
 		} catch ( WorkerInterrupt $interrupt ) {
-			BatchExecution::end();
-			Queue::schedule_if_needed();
-
 			return array(
 				'id'     => (int) $job['id'],
 				'status' => 'interrupted',
 				'code'   => $interrupt->getMessage(),
 			);
+		} finally {
+			Queue::schedule_if_needed();
+		}
+	}
+
+	private static function arm_recovery(): void {
+		if ( apply_filters( 'trans_schedule_queue', true ) && ! wp_next_scheduled( Queue::CRON_HOOK ) ) {
+			wp_schedule_single_event( time() + Jobs::lease_seconds() + 1, Queue::CRON_HOOK );
 		}
 	}
 
@@ -142,7 +148,16 @@ final class Worker {
 	 * @return array{id: int, status: string, code: string}
 	 */
 	private static function process_claimed( array $job ): array {
-		return JobLog::track( $job, static fn() => self::run_claimed( $job ) );
+		try {
+			return JobLog::track( $job, static fn() => self::run_claimed( $job ) );
+		} catch ( WorkerInterrupt $interrupt ) {
+			throw $interrupt;
+		} catch ( \Throwable $e ) {
+			// Even the failure handler can fail (for example, DB disconnect).
+			// The durable lease handles recovery; don't abort the rest of the pass.
+			error_log( 'Trans: claim interrupted (' . get_class( $e ) . ')' );
+			return self::done( $job, 'interrupted', 'worker_exception' );
+		}
 	}
 
 	private static function run_claimed( array $job ): array {
@@ -150,57 +165,82 @@ final class Worker {
 		$batch_id  = (int) ( $job['batch_id'] ?? 0 );
 		$pushed    = false;
 		$prev_user = get_current_user_id();
-		if ( $requester > 0 ) {
-			BatchDispatch::push_context( $batch_id, $requester );
-			$pushed = true;
-			wp_set_current_user( $requester );
-		}
-
-		$gate = BatchExecution::begin( $job );
-		if ( ! $gate['ok'] ) {
-			$code = $gate['code'];
-			if ( 'batch_cancelled' === $code ) {
-				self::stop( $job, Jobs::FAILED, 'batch_cancelled', $gate['message'] );
-				$done = self::done( $job, Jobs::FAILED, 'batch_cancelled' );
-			} elseif ( 'batch_paused' === $code ) {
-				Jobs::defer_retry( $job, 'batch_paused', $gate['message'], 120 );
-				$done = self::done( $job, Jobs::RETRY, 'batch_paused' );
-			} else {
-				self::stop( $job, Jobs::FAILED, $code, $gate['message'] );
-				$done = self::done( $job, Jobs::FAILED, $code );
-			}
-			BatchDispatch::sync_item_from_job( (int) $job['id'] );
-			BatchExecution::end();
-			self::restore_actor( $pushed, $prev_user );
-			self::sync_group( $job );
-
-			return $done;
-		}
+		$parent    = BatchExecution::suspend();
+		$id        = (int) $job['id'];
 		try {
-			if ( $requester > 0 && ! self::requester_may_run( $job, $requester ) ) {
-				self::stop( $job, Jobs::FAILED, 'forbidden', __( 'Người yêu cầu không còn quyền trên nguồn/đích.', 'trans' ) );
-				$done = self::done( $job, Jobs::FAILED, 'forbidden' );
+			if ( $requester > 0 ) {
+				BatchDispatch::push_context( $batch_id, $requester );
+				$pushed = true;
+				wp_set_current_user( $requester );
+			}
+			$gate = BatchExecution::begin( $job );
+			if ( ! $gate['ok'] ) {
+				$code = $gate['code'];
+				$done = 'batch_paused' === $code
+					? self::defer( $job, $code, $gate['message'], 120 )
+					: self::stop( $job, Jobs::FAILED, $code, $gate['message'] );
+			} elseif ( $requester > 0 && ! self::requester_may_run( $job, $requester ) ) {
+				$done = self::stop( $job, Jobs::FAILED, 'forbidden', __( 'Người yêu cầu không còn quyền trên nguồn/đích.', 'trans' ) );
 			} else {
-				$id = (int) $job['id'];
 				self::$claims[ $id ] = (string) $job['claim_token'];
 				try {
-					$done = self::process( $job );
+					$done = ! self::renew_claims()
+						? self::done( $job, Jobs::RUNNING, 'lost_claim' )
+						: self::process( $job );
 				} finally {
 					unset( self::$claims[ $id ] );
 				}
 			}
-			BatchDispatch::sync_item_from_job( (int) $job['id'] );
-			if ( $batch_id > 0 ) {
-				BatchDispatch::sync_counters( $batch_id );
-				BatchDispatch::maybe_complete_public( $batch_id );
+			self::sync_outcome( $job );
+			return $done;
+		} catch ( WorkerInterrupt $interrupt ) {
+			throw $interrupt;
+		} catch ( \Throwable $e ) {
+			// Never replay a potentially billable request or partial write just because PHP threw.
+			JobLog::exception( $e );
+			$fresh = Jobs::job( $id );
+			if ( $fresh && Jobs::RUNNING !== $fresh['status'] ) {
+				return self::done( $job, $fresh['status'], (string) $fresh['result_code'] );
 			}
-			self::sync_group( $job );
-
+			$done = self::stop( $job, Jobs::FAILED, 'worker_exception', __( 'Worker gặp lỗi. Kiểm tra nhật ký và bản đích trước khi thử lại.', 'trans' ) );
+			try {
+				self::sync_outcome( $job );
+			} catch ( \Throwable $ignored ) {
+				JobLog::note( array( 'counter_sync_failed' => true ) );
+			}
 			return $done;
 		} finally {
 			BatchExecution::end();
 			self::restore_actor( $pushed, $prev_user );
+			BatchExecution::restore( $parent );
 		}
+	}
+
+	private static function sync_outcome( array $job ): void {
+		BatchDispatch::sync_item_from_job( (int) $job['id'] );
+		$batch_id = (int) ( $job['batch_id'] ?? 0 );
+		if ( $batch_id > 0 ) {
+			BatchDispatch::sync_counters( $batch_id );
+			BatchDispatch::maybe_complete_public( $batch_id );
+		}
+		self::sync_group( $job );
+	}
+
+	private static function defer( array $job, string $code, string $message, int $delay, bool $count = false ): array {
+		if ( ! Jobs::defer_retry( $job, $code, $message, $delay, $count ) ) {
+			return self::done( $job, Jobs::RUNNING, 'lost_claim' );
+		}
+		JobLog::note( array( 'retry_delay_seconds' => $delay, 'message' => $message ) );
+		return self::done( $job, Jobs::RETRY, $code );
+	}
+
+	private static function rate_limit_delay( array $job, string $code ): int {
+		$retries = (int) ( $job['auto_retries'] ?? 0 );
+		if ( 'rate_limit' !== $code || self::is_direct() || ! empty( $job['batch_id'] )
+			|| Jobs::KIND_TRANSLATE !== Jobs::request_kind_of( $job ) || $retries >= Jobs::MAX_AUTO_RETRIES ) {
+			return 0;
+		}
+		return 60 * ( 2 ** $retries );
 	}
 
 	public static function cron(): void {
@@ -217,9 +257,7 @@ final class Worker {
 			return;
 		}
 		$url = site_url( 'wp-cron.php' );
-		if ( 80 === (int) ( $_SERVER['SERVER_PORT'] ?? 0 ) ) {
-			$url = Queue::filter_cron_request_loopback( array( 'url' => $url ) )['url'];
-		}
+		$url = Queue::filter_cron_request_loopback( array( 'url' => $url ) )['url'];
 		wp_remote_post( $url, array( 'blocking' => false, 'timeout' => 0.5, 'redirection' => 0 ) );
 	}
 
@@ -266,22 +304,25 @@ final class Worker {
 	 * @return array{id: int, status: string, code: string}
 	 */
 	private static function process( array $job ): array {
+		if ( (int) ( $job['auto_retries'] ?? 0 ) > Jobs::MAX_AUTO_RETRIES ) {
+			return self::stop( $job, Jobs::FAILED, 'recovery_limit', __( 'Đã hết số lần tự phục hồi. Kiểm tra bản đích và nhật ký trước khi thử lại.', 'trans' ) );
+		}
+		// Proposals deliberately bypass the cache. After a crash the API or proposal
+		// may already have succeeded; never silently generate a second proposal.
+		if ( (int) ( $job['auto_retries'] ?? 0 ) > 0 && Jobs::KIND_PROPOSE === Jobs::request_kind_of( $job ) ) {
+			return self::stop( $job, Jobs::FAILED, 'proposal_interrupted', __( 'Lần dịch lại trước bị gián đoạn. Kiểm tra đề xuất đã lưu trước khi thử lại.', 'trans' ) );
+		}
 		$target = Jobs::target( (int) $job['target_row_id'] );
 		$source = $target ? get_post( (int) $target['source_id'] ) : null;
 		if ( ! $target || ! $source instanceof \WP_Post ) {
-			self::stop( $job, Jobs::FAILED, 'missing_source', __( 'Không còn bài nguồn.', 'trans' ) );
-			return self::done( $job, Jobs::FAILED, 'missing_source' );
+			return self::stop( $job, Jobs::FAILED, 'missing_source', __( 'Không còn bài nguồn.', 'trans' ) );
 		}
 
 		$token = (string) ( $job['run_token'] ?? '' );
 		if ( '' === $token ) {
 			$token = Jobs::token();
 			if ( ! Jobs::set_run_token( $job, $token ) ) {
-				$fresh = Jobs::job( (int) $job['id'] );
-				$token = is_array( $fresh ) ? (string) ( $fresh['run_token'] ?? '' ) : '';
-				if ( '' === $token ) {
-					return self::done( $job, Jobs::RUNNING, 'lost_claim' );
-				}
+				return self::done( $job, Jobs::RUNNING, 'lost_claim' );
 			}
 			$job['run_token'] = $token;
 		}
@@ -290,51 +331,58 @@ final class Worker {
 		$map      = Languages::resolve();
 		$existing = $map->translation( (int) $source->ID, SiteStatus::TARGET_SLUG );
 		$stored   = (int) ( $target['target_id'] ?? 0 );
-		if ( null !== $existing && $stored === $existing && get_post( $existing ) ) {
+		if ( Jobs::KIND_PROPOSE === Jobs::request_kind_of( $job ) && null !== $existing && $stored === $existing && get_post( $existing ) ) {
 			return self::process_proposal( $job, $source, $existing );
+		}
+		if ( Jobs::KIND_PROPOSE === Jobs::request_kind_of( $job ) ) {
+			return self::stop( $job, Jobs::CONFLICT, 'mapping_changed', __( 'Đích của đề xuất không còn đúng mapping. Không tạo bản dịch thay thế.', 'trans' ) );
 		}
 
 		$draft_ids = self::known_drafts( $target, $token );
 		if ( count( $draft_ids ) > 1 ) {
-			self::stop( $job, Jobs::RECONCILE, 'ambiguous_draft', __( 'Có nhiều hơn một nháp cùng mã phiên. Không tạo thêm bài.', 'trans' ) );
-			return self::done( $job, Jobs::RECONCILE, 'ambiguous_draft' );
+			return self::stop( $job, Jobs::RECONCILE, 'ambiguous_draft', __( 'Có nhiều hơn một nháp cùng mã phiên. Không tạo thêm bài.', 'trans' ) );
 		}
 
 		$draft_id = $draft_ids[0] ?? 0;
 		if ( $draft_id <= 0 ) {
 			$ready = $map->readiness();
 			if ( ! $ready['ok'] ) {
-				self::stop( $job, Jobs::FAILED, 'not_ready', implode( ' ', $ready['reasons'] ) );
-				return self::done( $job, Jobs::FAILED, 'not_ready' );
+				return self::stop( $job, Jobs::FAILED, 'not_ready', implode( ' ', $ready['reasons'] ) );
 			}
 			if ( SiteStatus::SOURCE_SLUG !== $map->language( (int) $source->ID ) ) {
-				self::stop( $job, Jobs::FAILED, 'wrong_language', __( 'Bài nguồn không còn là tiếng Việt.', 'trans' ) );
-				return self::done( $job, Jobs::FAILED, 'wrong_language' );
+				return self::stop( $job, Jobs::FAILED, 'wrong_language', __( 'Bài nguồn không còn là tiếng Việt.', 'trans' ) );
 			}
 			if ( Fingerprint::of_source( $source ) !== (string) $job['source_hash'] ) {
-				self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi sau khi xếp hàng. Job quá hạn.', 'trans' ) );
-				return self::done( $job, Jobs::STALE, 'source_changed' );
+				return self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi sau khi xếp hàng. Job quá hạn.', 'trans' ) );
 			}
 
 			if ( null !== $existing ) {
-				self::stop( $job, Jobs::CONFLICT, 'mapping_exists', __( 'Đã có bản tiếng Anh khác trong mapping.', 'trans' ) );
-				return self::done( $job, Jobs::CONFLICT, 'mapping_exists' );
+				return self::stop( $job, Jobs::CONFLICT, 'mapping_exists', __( 'Đã có bản tiếng Anh khác trong mapping.', 'trans' ) );
 			}
 
 			$translated = self::translate_for_job( $job, $source );
 			Jobs::remember_report( $job, (int) $translated['segments'], (int) $translated['cache_hits'], (int) $translated['http_requests'] );
 			if ( ! $translated['ok'] ) {
-				self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
-				return self::done( $job, Jobs::FAILED, $translated['code'] );
+				// Only an explicit rate limit, on a cacheable single queued translation,
+				// merits another delayed job attempt. Other failures can be billable.
+				$delay = self::rate_limit_delay( $job, (string) $translated['code'] );
+				if ( $delay > 0 ) {
+					return self::defer( $job, 'rate_limit', $translated['message'], $delay, true );
+				}
+				return self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
 			}
 
 			if ( ! self::renew_claims() ) {
 				return self::done( $job, Jobs::RUNNING, 'lost_claim' );
 			}
+			wp_cache_delete( (int) $source->ID, 'posts' );
+			$source = get_post( (int) $source->ID );
+			if ( ! $source instanceof \WP_Post || Fingerprint::of_source( $source ) !== (string) $job['source_hash'] ) {
+				return self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi trong lúc dịch. Chưa tạo nháp.', 'trans' ) );
+			}
 			$draft_id = self::insert_draft( $source, $token, $translated );
 			if ( $draft_id <= 0 ) {
-				self::stop( $job, Jobs::FAILED, 'insert_failed', __( 'Không tạo được bản nháp.', 'trans' ) );
-				return self::done( $job, Jobs::FAILED, 'insert_failed' );
+				return self::stop( $job, Jobs::FAILED, 'insert_failed', __( 'Không tạo được bản nháp.', 'trans' ) );
 			}
 			self::store_attachment_alts( $source, $draft_id, $translated );
 
@@ -363,74 +411,88 @@ final class Worker {
 			// Glossary vs shortcode lạ — Relations bổ sung cảnh báo UX Block vào meta cấu trúc.
 			Warnings::store( $draft_id, $translated_warnings );
 			Relations::apply_after_draft( $source, $draft_id, $token );
+			if ( ! self::renew_claims() ) {
+				return self::done( $job, Jobs::RUNNING, 'lost_claim' );
+			}
+			update_post_meta( $draft_id, '_trans_relations_done', $token );
 			Jobs::remember_draft( (int) $target['id'], $draft_id );
 		} else {
 			// Nháp dở / resume: kiểm tra lại chất lượng trước khi liên kết.
 			$mode  = FakeProvider::job_is_fake( $job ) ? Translator::MODE_FAKE : Translator::MODE_LIVE;
 			$draft = get_post( $draft_id );
 			if ( ! $draft instanceof \WP_Post ) {
-				self::stop( $job, Jobs::FAILED, 'missing_draft', __( 'Không còn bản nháp để tiếp tục.', 'trans' ) );
-				return self::done( $job, Jobs::FAILED, 'missing_draft' );
+				return self::stop( $job, Jobs::FAILED, 'missing_draft', __( 'Không còn bản nháp để tiếp tục.', 'trans' ) );
+			}
+			if ( (int) get_post_meta( $draft_id, '_trans_source_id', true ) !== (int) $source->ID
+				|| (string) get_post_meta( $draft_id, '_trans_run_token', true ) !== $token
+				|| 'trash' === $draft->post_status ) {
+				return self::stop( $job, Jobs::RECONCILE, 'draft_identity_changed', __( 'Không xác minh được nháp thuộc phiên dịch này. Giữ nguyên bản đích.', 'trans' ) );
 			}
 			if ( Translator::MODE_FAKE === $mode && ! FakeProvider::enabled() ) {
-				self::stop(
-					$job,
+				return self::stop( $job,
 					Jobs::FAILED,
 					'fake_provider_blocked',
-					__( 'Nháp FakeProvider nhưng worker vận hành không cho phép FakeProvider. Giữ nháp, không liên kết.', 'trans' )
-				);
-				return self::done( $job, Jobs::FAILED, 'fake_provider_blocked' );
+					__( 'Nháp FakeProvider nhưng worker vận hành không cho phép FakeProvider. Giữ nháp, không liên kết.', 'trans' ) );
 			}
 			$gate = TranslationQuality::check_draft_pair( $source, $draft, $mode );
 			if ( ! $gate['ok'] ) {
-				self::stop( $job, Jobs::FAILED, $gate['code'], $gate['message'] );
-				return self::done( $job, Jobs::FAILED, $gate['code'] );
+				return self::stop( $job, Jobs::FAILED, $gate['code'], $gate['message'] );
+			}
+			if ( $existing !== $draft_id && (string) get_post_meta( $draft_id, '_trans_relations_done', true ) !== $token ) {
+				// A crash before this checkpoint may have left a partially initialized draft.
+				// Do not link it or rerun AI automatically.
+				return self::stop( $job, Jobs::RECONCILE, 'draft_incomplete', __( 'Nháp chưa hoàn tất bước cấu trúc. Kiểm tra và hoàn tất thủ công.', 'trans' ) );
 			}
 			Jobs::remember_draft( (int) $target['id'], $draft_id );
 		}
 
 		self::checkpoint( 'after_insert', array( 'job' => $job, 'draft_id' => $draft_id ) );
 
+		wp_cache_delete( (int) $source->ID, 'posts' );
 		$source = get_post( (int) $source->ID );
 		if ( ! $source instanceof \WP_Post || Fingerprint::of_source( $source ) !== (string) $job['source_hash'] ) {
-			self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi trước khi ghi xong. Job quá hạn.', 'trans' ) );
-			return self::done( $job, Jobs::STALE, 'source_changed' );
+			return self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi trước khi ghi xong. Job quá hạn.', 'trans' ) );
 		}
 
 		$map = Languages::resolve();
 		if ( ! $map->readiness()['ok'] ) {
-			self::stop( $job, Jobs::RECONCILE, 'link_not_ready', __( 'Đã có nháp nhưng Polylang chưa sẵn sàng để liên kết.', 'trans' ) );
-			return self::done( $job, Jobs::RECONCILE, 'link_not_ready' );
+			return self::stop( $job, Jobs::RECONCILE, 'link_not_ready', __( 'Đã có nháp nhưng Polylang chưa sẵn sàng để liên kết.', 'trans' ) );
+		}
+		if ( SiteStatus::SOURCE_SLUG !== $map->language( (int) $source->ID ) ) {
+			return self::stop( $job, Jobs::FAILED, 'wrong_language', __( 'Bài nguồn không còn là tiếng Việt.', 'trans' ) );
 		}
 
 		$mapped = $map->translation( (int) $source->ID, SiteStatus::TARGET_SLUG );
 		if ( null !== $mapped && $mapped !== $draft_id ) {
-			self::stop( $job, Jobs::CONFLICT, 'mapping_changed', __( 'Mapping tiếng Anh đã trỏ tới bài khác trong lúc chạy.', 'trans' ) );
-			return self::done( $job, Jobs::CONFLICT, 'mapping_changed' );
+			return self::stop( $job, Jobs::CONFLICT, 'mapping_changed', __( 'Mapping tiếng Anh đã trỏ tới bài khác trong lúc chạy.', 'trans' ) );
 		}
 
-		if ( ! $map->link( (int) $source->ID, $draft_id ) ) {
-			self::stop( $job, Jobs::RECONCILE, 'link_failed', __( 'Chưa liên kết được Polylang. Giữ nháp để đối chiếu, không tạo bài mới.', 'trans' ) );
-			return self::done( $job, Jobs::RECONCILE, 'link_failed' );
+		if ( ! self::renew_claims() ) {
+			return self::done( $job, Jobs::RUNNING, 'lost_claim' );
+		}
+		if ( $mapped !== $draft_id && ! $map->link( (int) $source->ID, $draft_id ) ) {
+			return self::stop( $job, Jobs::RECONCILE, 'link_failed', __( 'Chưa liên kết được Polylang. Giữ nháp để đối chiếu, không tạo bài mới.', 'trans' ) );
 		}
 		self::checkpoint( 'after_link', array( 'job' => $job, 'draft_id' => $draft_id ) );
 
 		$confirmed = $map->translation( (int) $source->ID, SiteStatus::TARGET_SLUG );
 		if ( $confirmed !== $draft_id ) {
-			self::stop( $job, Jobs::CONFLICT, 'mapping_changed', __( 'Mapping sau khi liên kết không còn trỏ tới nháp này.', 'trans' ) );
-			return self::done( $job, Jobs::CONFLICT, 'mapping_changed' );
+			return self::stop( $job, Jobs::CONFLICT, 'mapping_changed', __( 'Mapping sau khi liên kết không còn trỏ tới nháp này.', 'trans' ) );
+		}
+		if ( ! self::renew_claims() ) {
+			return self::done( $job, Jobs::RUNNING, 'lost_claim' );
 		}
 
-		self::publish_slug( $draft_id, $token );
+		if ( ! self::publish_slug( $draft_id, $token ) ) {
+			return self::stop( $job, Jobs::RECONCILE, 'draft_finalize_failed', __( 'Đã liên kết nháp nhưng chưa hoàn tất URL. Kiểm tra bản đích.', 'trans' ) );
+		}
 		$draft = get_post( $draft_id );
 		Jobs::remember_hashes(
 			(int) $target['id'],
 			Fingerprint::of_source( $source ),
 			$draft instanceof \WP_Post ? Fingerprint::of_target( $draft ) : ''
 		);
-		self::stop( $job, Jobs::COMPLETED, 'draft_created', '' );
-
-		return self::done( $job, Jobs::COMPLETED, 'draft_created' );
+		return self::stop( $job, Jobs::COMPLETED, 'draft_created', '' );
 	}
 
 	/**
@@ -442,22 +504,18 @@ final class Worker {
 	private static function process_proposal( array $job, \WP_Post $source, int $target_post_id ): array {
 		$target_post = get_post( $target_post_id );
 		if ( ! $target_post instanceof \WP_Post ) {
-			self::stop( $job, Jobs::FAILED, 'missing_target', __( 'Không còn bản tiếng Anh để đề xuất.', 'trans' ) );
-			return self::done( $job, Jobs::FAILED, 'missing_target' );
+			return self::stop( $job, Jobs::FAILED, 'missing_target', __( 'Không còn bản tiếng Anh để đề xuất.', 'trans' ) );
 		}
 
 		$map = Languages::resolve();
 		if ( ! $map->readiness()['ok'] ) {
-			self::stop( $job, Jobs::FAILED, 'not_ready', implode( ' ', $map->readiness()['reasons'] ) );
-			return self::done( $job, Jobs::FAILED, 'not_ready' );
+			return self::stop( $job, Jobs::FAILED, 'not_ready', implode( ' ', $map->readiness()['reasons'] ) );
 		}
 		if ( SiteStatus::SOURCE_SLUG !== $map->language( (int) $source->ID ) ) {
-			self::stop( $job, Jobs::FAILED, 'wrong_language', __( 'Bài nguồn không còn là tiếng Việt.', 'trans' ) );
-			return self::done( $job, Jobs::FAILED, 'wrong_language' );
+			return self::stop( $job, Jobs::FAILED, 'wrong_language', __( 'Bài nguồn không còn là tiếng Việt.', 'trans' ) );
 		}
 		if ( Fingerprint::of_source( $source ) !== (string) $job['source_hash'] ) {
-			self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi sau khi xếp hàng. Job quá hạn.', 'trans' ) );
-			return self::done( $job, Jobs::STALE, 'source_changed' );
+			return self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi sau khi xếp hàng. Job quá hạn.', 'trans' ) );
 		}
 
 		$baseline_target_hash = Fingerprint::of_target( $target_post );
@@ -472,8 +530,7 @@ final class Worker {
 		$translated = self::translate_for_job( $job, $source );
 		Jobs::remember_report( $job, (int) $translated['segments'], (int) $translated['cache_hits'], (int) $translated['http_requests'] );
 		if ( ! $translated['ok'] ) {
-			self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
-			return self::done( $job, Jobs::FAILED, $translated['code'] );
+			return self::stop( $job, Jobs::FAILED, $translated['code'], $translated['message'] );
 		}
 
 		$token  = (string) $job['run_token'];
@@ -489,20 +546,24 @@ final class Worker {
 		$link_map          = Relations::remap_internal_links( $fields['content'] );
 		$fields['content'] = $link_map['content'];
 
+		wp_cache_delete( (int) $source->ID, 'posts' );
+		wp_cache_delete( $target_post_id, 'posts' );
 		$source = get_post( (int) $source->ID );
 		$target_post = get_post( $target_post_id );
 		if ( ! $source instanceof \WP_Post || ! $target_post instanceof \WP_Post ) {
-			self::stop( $job, Jobs::FAILED, 'missing_source', __( 'Không còn bài nguồn hoặc đích.', 'trans' ) );
-			return self::done( $job, Jobs::FAILED, 'missing_source' );
+			return self::stop( $job, Jobs::FAILED, 'missing_source', __( 'Không còn bài nguồn hoặc đích.', 'trans' ) );
 		}
 		if ( Fingerprint::of_source( $source ) !== (string) $job['source_hash'] ) {
-			self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi trước khi ghi đề xuất. Job quá hạn.', 'trans' ) );
-			return self::done( $job, Jobs::STALE, 'source_changed' );
+			return self::stop( $job, Jobs::STALE, 'source_changed', __( 'Nguồn đã đổi trước khi ghi đề xuất. Job quá hạn.', 'trans' ) );
 		}
 		// Đích đổi trong lúc gọi API → không ghi đè baseline cũ; yêu cầu tạo lại proposal.
 		if ( ! hash_equals( $baseline_target_hash, Fingerprint::of_target( $target_post ) ) ) {
-			self::stop( $job, Jobs::STALE, 'target_changed', __( 'Bản Anh đã đổi trong lúc dịch. Hãy tạo lại đề xuất.', 'trans' ) );
-			return self::done( $job, Jobs::STALE, 'target_changed' );
+			return self::stop( $job, Jobs::STALE, 'target_changed', __( 'Bản Anh đã đổi trong lúc dịch. Hãy tạo lại đề xuất.', 'trans' ) );
+		}
+		$map = Languages::resolve();
+		if ( $map->translation( (int) $source->ID, SiteStatus::TARGET_SLUG ) !== $target_post_id
+			|| SiteStatus::SOURCE_SLUG !== $map->language( (int) $source->ID ) ) {
+			return self::stop( $job, Jobs::CONFLICT, 'mapping_changed', __( 'Mapping/ngôn ngữ đã đổi trong lúc dịch. Không lưu đề xuất.', 'trans' ) );
 		}
 
 		$warnings = array_merge(
@@ -525,8 +586,7 @@ final class Worker {
 			$warnings
 		);
 		if ( null === $created ) {
-			self::stop( $job, Jobs::FAILED, 'proposal_failed', __( 'Không lưu được đề xuất cập nhật.', 'trans' ) );
-			return self::done( $job, Jobs::FAILED, 'proposal_failed' );
+			return self::stop( $job, Jobs::FAILED, 'proposal_failed', __( 'Không lưu được đề xuất cập nhật.', 'trans' ) );
 		}
 
 		$prompt     = (int) $translated['prompt_tokens'];
@@ -551,9 +611,7 @@ final class Worker {
 		);
 		Warnings::store( $target_post_id, $warnings );
 
-		self::stop( $job, Jobs::COMPLETED, 'proposal_created', '' );
-
-		return self::done( $job, Jobs::COMPLETED, 'proposal_created' );
+		return self::stop( $job, Jobs::COMPLETED, 'proposal_created', '' );
 	}
 
 	/**
@@ -697,24 +755,25 @@ final class Worker {
 		return $created;
 	}
 
-	private static function publish_slug( int $post_id, string $token ): void {
+	private static function publish_slug( int $post_id, string $token ): bool {
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
-			return;
+			return false;
 		}
 		$content = str_replace( Jobs::marker( $token ), '', (string) $post->post_content );
-		$slug    = sanitize_title( (string) $post->post_title );
-		self::without_kses(
-			static function () use ( $post_id, $content, $slug ): void {
-				wp_update_post(
-					array(
-						'ID'           => $post_id,
-						'post_content' => $content,
-						'post_name'    => '' === $slug ? 'english-draft' : $slug,
-					)
-				);
-			}
-		);
+		$fields = array( 'ID' => $post_id );
+		if ( $content !== $post->post_content ) {
+			$fields['post_content'] = $content;
+		}
+		if ( 'draft' === $post->post_status && Jobs::run_slug( $token ) === $post->post_name ) {
+			$slug = sanitize_title( (string) $post->post_title );
+			$fields['post_name'] = '' === $slug ? 'english-draft' : $slug;
+		}
+		if ( count( $fields ) === 1 ) {
+			return true;
+		}
+		$result = self::without_kses( static fn() => wp_update_post( $fields, true ) );
+		return ! is_wp_error( $result ) && (int) $result === $post_id;
 	}
 
 	/**
@@ -730,11 +789,15 @@ final class Worker {
 	/**
 	 * @param array<string, mixed> $job
 	 */
-	private static function stop( array $job, string $status, string $code, string $error ): void {
+	private static function stop( array $job, string $status, string $code, string $error ): array {
 		if ( Jobs::COMPLETED !== $status ) {
 			JobLog::note( array( 'message' => $error ) );
 		}
-		Jobs::finish( $job, $status, $code, $error );
+		if ( ! Jobs::finish( $job, $status, $code, $error ) ) {
+			JobLog::note( array( 'intended_status' => $status, 'intended_code' => $code ) );
+			return self::done( $job, Jobs::RUNNING, 'lost_claim' );
+		}
+		return self::done( $job, $status, $code );
 	}
 
 	/**

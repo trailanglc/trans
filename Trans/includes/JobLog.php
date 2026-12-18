@@ -20,21 +20,25 @@ final class JobLog {
 		);
 		try {
 			$result = $run();
-			if ( Jobs::COMPLETED !== $result['status'] ) {
+			if ( Jobs::COMPLETED !== $result['status'] || isset( self::$context['exception'] ) ) {
 				self::write( $job, $result['status'], $result['code'], $start );
 			}
 			return $result;
 		} catch ( \Throwable $e ) {
-			$frames = array();
-			foreach ( array_slice( $e->getTrace(), 0, 8 ) as $frame ) {
-				$frames[] = basename( $frame['file'] ?? '' ) . ':' . ( $frame['line'] ?? 0 ) . ' ' . ( $frame['function'] ?? '' );
-			}
-			self::note( array( 'trace' => $frames, 'exception' => get_class( $e ), 'file' => basename( $e->getFile() ), 'line' => $e->getLine() ) );
+			self::exception( $e );
 			self::write( $job, 'interrupted', 'exception', $start );
 			throw $e;
 		} finally {
 			self::$context = $parent;
 		}
+	}
+
+	public static function exception( \Throwable $e ): void {
+		$frames = array();
+		foreach ( array_slice( $e->getTrace(), 0, 8 ) as $frame ) {
+			$frames[] = basename( $frame['file'] ?? '' ) . ':' . ( $frame['line'] ?? 0 ) . ' ' . ( $frame['function'] ?? '' );
+		}
+		self::note( array( 'trace' => $frames, 'exception' => get_class( $e ), 'file' => basename( $e->getFile() ), 'line' => $e->getLine() ) );
 	}
 
     /** Capture diagnostics for taxonomy jobs without pretending they are post jobs. */
@@ -44,6 +48,9 @@ final class JobLog {
         try {
             $result = $run();
             return array( $result, self::$context );
+        } catch ( \Throwable $e ) {
+            self::exception( $e );
+            return array( array( 'code' => 'exception' ), self::$context );
         } finally {
             self::$context = $parent;
         }
@@ -108,6 +115,7 @@ final class JobLog {
 			'missing' => array_slice( $missing, 0, 50 ),
 			'unexpected' => array_slice( array_values( array_unique( $extra ) ), 0, 50 ),
 			'duplicates' => array_slice( $duplicates, 0, 50, true ),
+			'order_changed' => array() === $missing && array() === $extra && array() === $duplicates && $expected !== $matches[0],
 			'angle_brackets' => strpbrk( $text, '<>' ) !== false,
 			'malformed_marker' => str_contains( str_replace( $matches[0], '', $text ), '[[t' ),
 			'output_bytes' => strlen( $text ),
@@ -129,6 +137,7 @@ final class JobLog {
 				'policy' => $job['policy_version'] ?? '',
 				'source_hash' => $job['source_hash'] ?? '',
 				'plugin_version' => TRANS_VERSION,
+				'auto_retries' => (int) ( $job['auto_retries'] ?? 0 ),
 			);
 			$key = Credentials::key();
 			$details = map_deep( $details, static function ( $value ) use ( $key ) {

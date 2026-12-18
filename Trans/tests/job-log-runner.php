@@ -79,3 +79,31 @@ $d = $diagnose( '{"segments":[{"id":"b","text":null}]}' );
 $check( 'null' === $d['actual'] && '$.segments[0].text' === $d['path'], 'schema null field' );
 $check( 'missing' === $diagnose( '{"segments":[{}]}' )['actual'], 'schema missing field' );
 $check( 1 === $parent['first_row'], 'first duplicate position' );
+
+Trans\JobLog::track( $job, static function () {
+	Trans\JobLog::placeholder( array( 'id' => 'content-1', 'placeholders' => array( '<b>', '</b>' ) ), '[[t1]]Text[[t0]]', 'api' );
+	return array( 'status' => 'failed', 'code' => 'placeholder_changed' );
+} );
+$d = $details( count( $wpdb->rows ) - 1 );
+$check( true === $d['order_changed'] && array() === $d['missing'] && array() === $d['unexpected'], 'order-only placeholder error is diagnosable' );
+
+function __( $value, $domain = '' ) { return $value; }
+function is_wp_error( $response ) { return false; }
+function wp_remote_retrieve_response_code( $response ) { return 200; }
+function wp_remote_retrieve_body( $response ) { return $response; }
+$interpret = new ReflectionMethod( Trans\ChatClient::class, 'interpret' );
+foreach ( array( 'length', 'content_filter', 'tool_calls', 'stop', null ) as $finish ) {
+	$response = json_encode( array(
+		'choices' => array( array( 'finish_reason' => $finish, 'message' => array( 'content' => '{"segments":[]}' ) ) ),
+		'usage' => array( 'prompt_tokens' => 20, 'completion_tokens' => 10 ),
+	) );
+	$out = $interpret->invoke( null, $response );
+	$check( $out['ok'] === in_array( $finish, array( 'stop', null ), true ) && $out['prompt_tokens'] === 20 && $out['completion_tokens'] === 10, 'finish handling and usage: ' . ( $finish ?? 'omitted' ) );
+}
+
+[$term_result, $term_diagnostic] = Trans\JobLog::capture( static function () {
+	Trans\JobLog::start_chunk( 3, array( array( 'id' => 'description-1' ) ) );
+	Trans\JobLog::http( 1, 200, 'ok', microtime( true ) );
+	throw new RuntimeException( 'private-term-data' );
+} );
+$check( 'exception' === $term_result['code'] && 3 === $term_diagnostic['chunk'] && 200 === $term_diagnostic['http'][0]['status'] && ! str_contains( json_encode( $term_diagnostic ), 'private-term-data' ), 'term exception retains earlier diagnostic context without private message' );

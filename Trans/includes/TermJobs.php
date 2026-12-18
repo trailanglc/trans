@@ -8,11 +8,13 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 final class TermJobs {
     public const HOOK = 'trans_process_terms';
     private static bool $kick = false;
+    private static ?string $active_lock = null;
+    public const LINK_PROGRESS = 'trans_term_link_progress';
+    public const LINK_ERROR = 'trans_term_link_error';
 
     public static function register(): void {
         add_action( self::HOOK, array( self::class, 'run' ) );
         add_action( LinkSync::WATCHDOG, array( self::class, 'run' ), 20 );
-        add_action( LinkSync::WATCHDOG, array( self::class, 'sync_links' ), 30 );
         add_action( 'shutdown', array( self::class, 'kick' ), 21 );
         register_deactivation_hook( TRANS_FILE, static function () { wp_clear_scheduled_hook( self::HOOK ); } );
     }
@@ -76,6 +78,9 @@ final class TermJobs {
             return array( 'id' => 0, 'code' => 'translate_parent_first' );
         }
         $table = Schema::term_jobs_table();
+        // Even while the background worker is paused, an abandoned direct
+        // reservation that never started must not permanently block a manual retry.
+        $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status='failed', active_source=NULL, code='direct_interrupted', updated_at=%s WHERE active_source=%d AND status='direct_pending' AND updated_at < %s", Jobs::now(), $id, gmdate( 'Y-m-d H:i:s', time() - 120 ) ) );
         $existing = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE active_source=%d", $id ) );
         if ( $existing ) { return array( 'id' => 0, 'code' => 'already_queued' ); }
         if ( ! $direct && (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE status='pending'" ) >= Queue::max_waiting() ) {
@@ -83,7 +88,7 @@ final class TermJobs {
         }
         $ok = $wpdb->insert( $table, array(
             'source_id' => $id, 'active_source' => $id, 'target_id' => $target, 'requester' => $user, 'taxonomy' => $taxonomy,
-            'status' => 'pending', 'source_hash' => self::fingerprint( $source ),
+            'status' => $direct ? 'direct_pending' : 'pending', 'source_hash' => self::fingerprint( $source ),
             'target_hash' => $target ? self::fingerprint( self::term( $target, $taxonomy, 'en' ) ) : '',
             'provider_fingerprint' => FakeProvider::enabled() ? FakeProvider::JOB_FINGERPRINT : Credentials::job_fingerprint(),
             'fresh' => (int) $fresh, 'details' => '{}', 'updated_at' => Jobs::now(),
@@ -116,8 +121,16 @@ final class TermJobs {
     public static function kick(): void {
         if ( ! self::$kick || Queue::paused() ) { return; }
         self::$kick = false;
-        if ( ! wp_next_scheduled( self::HOOK ) ) { wp_schedule_single_event( time(), self::HOOK ); }
+        self::schedule( time() );
         if ( ! wp_doing_cron() && ! ( defined( 'WP_CLI' ) && WP_CLI ) && ! ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) ) { spawn_cron(); }
+    }
+
+    private static function schedule( int $when ): void {
+        if ( Queue::paused() ) { return; }
+        $next = wp_next_scheduled( self::HOOK );
+        if ( false !== $next && $next <= $when ) { return; }
+        if ( false !== $next ) { wp_unschedule_event( $next, self::HOOK ); }
+        wp_schedule_single_event( $when, self::HOOK );
     }
 
     public static function run( int $direct_id = 0 ): void {
@@ -127,21 +140,37 @@ final class TermJobs {
         $lock = 'trans_terms_' . md5( DB_NAME . ':' . $wpdb->prefix );
         if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s,0)', $lock ) ) ) {
             if ( $direct_id ) {
-                $wpdb->update( $table, array( 'status' => 'failed', 'active_source' => null, 'code' => 'worker_busy', 'updated_at' => Jobs::now() ), array( 'id' => $direct_id, 'status' => 'pending' ) );
+                $wpdb->update( $table, array( 'status' => 'failed', 'active_source' => null, 'code' => 'worker_busy', 'updated_at' => Jobs::now() ), array( 'id' => $direct_id, 'status' => 'direct_pending' ) );
+            } else {
+                self::schedule( time() + 15 );
             }
             return;
         }
         $previous = get_current_user_id();
+        self::$active_lock = $lock;
         try {
-            $job = $wpdb->get_row( $direct_id ? $wpdb->prepare( "SELECT * FROM {$table} WHERE id=%d AND status='pending'", $direct_id ) :
+            // Direct reservation is never claimable by a background worker. Expired
+            // reservations are released for an explicit retry, not silently translated.
+            if ( ! $direct_id ) {
+                $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status='failed', active_source=NULL, code='direct_interrupted', updated_at=%s WHERE status='direct_pending' AND updated_at < %s ORDER BY id LIMIT 50", Jobs::now(), gmdate( 'Y-m-d H:i:s', time() - 120 ) ) );
+            }
+            $job = $wpdb->get_row( $direct_id ? $wpdb->prepare( "SELECT * FROM {$table} WHERE id=%d AND status='direct_pending'", $direct_id ) :
                 "SELECT * FROM {$table} WHERE status IN ('pending','running','mapping') ORDER BY id LIMIT 1", ARRAY_A );
             if ( ! $job ) { return; }
             $job_id = (int) $job['id'];
             $claimed = $wpdb->update( $table, array( 'status' => 'mapping' === $job['status'] ? 'mapping' : 'running', 'updated_at' => Jobs::now() ), array( 'id' => $job_id, 'status' => $job['status'] ) );
-            if ( false === $claimed || ( 'pending' === $job['status'] && 1 !== $claimed ) ) { return; }
+            if ( false === $claimed || ( in_array( $job['status'], array( 'pending', 'direct_pending' ), true ) && 1 !== $claimed ) ) { return; }
+            // Arm recovery before an API call, not only after the request returns.
+            if ( ! $direct_id ) { self::schedule( time() + 120 ); }
             wp_set_current_user( (int) $job['requester'] );
             try {
-                if ( 'mapping' === $job['status'] ) {
+                if ( 'running' === $job['status'] ) {
+                    // The old process lost its DB lock. There may already be a
+                    // partially inserted term, so do not call AI or create another.
+                    $result = array( 'code' => 'term_interrupted_review' );
+                    $diagnostics = json_decode( $job['details'], true ) ?: array();
+                    $diagnostics['phase'] = 'recovery';
+                } elseif ( 'mapping' === $job['status'] ) {
                     $diagnostics = json_decode( $job['details'], true ) ?: array();
                     $result = self::map_posts( $job, (int) $job['target_id'], (int) $job['map_cursor'] );
                     $result = array_replace( $diagnostics['result'] ?? array(), $result );
@@ -160,18 +189,20 @@ final class TermJobs {
                 if ( '' !== $key ) { $value = str_replace( $key, '[redacted]', $value ); }
                 return wp_html_excerpt( preg_replace( '~Bearer\s+\S+|https?://\S+|sk-[\w-]+~i', '[redacted]', $value ) ?? '', 500, '…' );
             } );
+            $recorded_target = (int) $wpdb->get_var( $wpdb->prepare( "SELECT target_id FROM {$table} WHERE id=%d", $job_id ) );
             $wpdb->update( $table, array(
                 'status' => $ok ? ( ! empty( $result['more'] ) ? 'mapping' : 'completed' ) : 'failed',
                 'active_source' => $ok && ! empty( $result['more'] ) ? (int) $job['source_id'] : null,
                 'map_cursor' => (int) ( $result['cursor'] ?? 0 ),
-                'target_id' => (int) ( $result['target_id'] ?? $job['target_id'] ), 'code' => $result['code'],
+                'target_id' => (int) ( $result['target_id'] ?? ( $recorded_target ?: $job['target_id'] ) ), 'code' => $result['code'],
                 'details' => wp_json_encode( array_replace( $diagnostics, array( 'result' => $result ) ) ), 'updated_at' => Jobs::now(),
             ), array( 'id' => $job_id ) );
         } finally {
+            self::$active_lock = null;
             wp_set_current_user( $previous );
             $wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
-            if ( $wpdb->get_var( "SELECT id FROM {$table} WHERE status IN ('pending','running','mapping') LIMIT 1" ) && ! wp_next_scheduled( self::HOOK ) && ! Queue::paused() ) {
-                wp_schedule_single_event( time() + 1, self::HOOK );
+            if ( $wpdb->get_var( "SELECT id FROM {$table} WHERE status IN ('pending','running','mapping') LIMIT 1" ) && ! Queue::paused() ) {
+                self::schedule( time() + 1 );
             }
         }
     }
@@ -179,6 +210,11 @@ final class TermJobs {
     private static function owns( string $lock ): bool {
         global $wpdb;
         return '1' === (string) $wpdb->get_var( $wpdb->prepare( 'SELECT IS_USED_LOCK(%s)=CONNECTION_ID()', $lock ) );
+    }
+
+    /** Checked before every AI request, not only before term writes. */
+    public static function active_claim_valid(): bool {
+        return null === self::$active_lock || self::owns( self::$active_lock );
     }
 
     private static function state( array $job ): ?\WP_Term {
@@ -214,7 +250,7 @@ final class TermJobs {
         $name = trim( wp_strip_all_tags( $translated['title'] ) );
         if ( '' === $name ) { return array( 'code' => 'empty_name' ); }
         $target = (int) $job['target_id'];
-        $content = LinkContent::scan( $translated['content'], array( EnNav::class, 'resolve_url' ), true )['content'];
+        $content = LinkContent::scan( $translated['content'], array( LinkSync::class, 'resolve' ), true )['content'];
         $args = array( 'name' => wp_slash( $name ), 'description' => wp_slash( $content ), 'parent' => $parent );
         // Existing URLs remain stable; new terms get a translated slug.
         if ( ! $target ) {
@@ -234,7 +270,14 @@ final class TermJobs {
         };
         add_action( 'created_term', $remember, 10, 3 );
         try {
-            $write = $target ? wp_update_term( $target, $source->taxonomy, $args ) : wp_insert_term( wp_slash( $name ), $source->taxonomy, $args );
+            $write_term = static function () use ( $target, $source, $args, $name ) {
+                return $target ? wp_update_term( $target, $source->taxonomy, $args ) : wp_insert_term( wp_slash( $name ), $source->taxonomy, $args );
+            };
+            $previous = $target ? get_term( $target, $source->taxonomy ) : null;
+            // Preserve Rank Math's real redirects if an existing category changes parent.
+            $write = ! $target || ( $previous instanceof \WP_Term && (int) $previous->parent === (int) $parent )
+                ? CategoryPermalinks::without_transient_redirects( $source->taxonomy, $write_term )
+                : $write_term();
         } finally {
             remove_action( 'created_term', $remember, 10 );
             if ( current_user_can( 'unfiltered_html' ) && false !== $kses ) { add_filter( 'pre_term_description', 'wp_filter_kses', $kses ); }
@@ -242,17 +285,26 @@ final class TermJobs {
         if ( is_wp_error( $write ) ) { return array( 'code' => sanitize_key( $write->get_error_code() ) ); }
         if ( ! $target && (int) $write['term_id'] !== $created ) { return array( 'code' => 'term_exists' ); }
         $target = (int) $write['term_id'];
+        if ( ! self::owns( $lock ) ) { return array( 'code' => 'lost_claim', 'target_id' => $target ); }
+        // Record an inserted target promptly so review can find partial artifacts
+        // even if the process dies before language linking or metadata writes.
+        if ( false === $wpdb->update( Schema::term_jobs_table(), array( 'target_id' => $target, 'updated_at' => Jobs::now() ), array( 'id' => (int) $job['id'], 'status' => 'running' ) ) ) {
+            return array( 'code' => 'term_checkpoint_failed', 'target_id' => $target );
+        }
         $saved_term = get_term( $target, $source->taxonomy, OBJECT, 'raw' );
         if ( ! $saved_term instanceof \WP_Term || $saved_term->description !== $content ) {
             return array( 'code' => 'description_changed_on_save', 'target_id' => $target );
         }
-        pll_set_term_language( $target, 'en' );
-        $map = pll_get_term_translations( $source->term_id );
-        $map['vi'] = $source->term_id; $map['en'] = $target;
-        pll_save_term_translations( $map );
+        CategoryPermalinks::without_transient_redirects( $source->taxonomy, static function () use ( $target, $source ) {
+            pll_set_term_language( $target, 'en' );
+            $map = pll_get_term_translations( $source->term_id );
+            $map['vi'] = $source->term_id; $map['en'] = $target;
+            pll_save_term_translations( $map );
+        } );
         if ( self::linked( $source->term_id, $source->taxonomy ) !== $target ) {
             return array( 'code' => 'link_failed', 'target_id' => $target );
         }
+        CategoryPermalinks::request_refresh( $source->taxonomy );
         update_term_meta( $target, ImageAlt::META, $translated['attachment_alts'] );
         foreach ( $seo['values'] as $key => $value ) { update_term_meta( $target, $key, wp_slash( $value ) ); }
         update_term_meta( $target, '_trans_term_source_hash', self::fingerprint( get_term( $source->term_id, $source->taxonomy ) ) );
@@ -260,6 +312,7 @@ final class TermJobs {
         // Persist the validated target before mapping. Large archives are processed in bounded pages.
         $saved = $wpdb->update( Schema::term_jobs_table(), array(
             'target_id' => $target, 'status' => 'mapping', 'map_cursor' => 0, 'updated_at' => Jobs::now(),
+            'details' => wp_json_encode( array( 'result' => array( 'usage' => $usage, 'target_id' => $target ) ) ),
         ), array( 'id' => (int) $job['id'] ) );
         if ( false === $saved ) { return array( 'code' => 'mapping_state_write_failed', 'target_id' => $target ); }
         return array( 'usage' => $usage ) + self::map_posts( $job, $target, 0 );
@@ -289,29 +342,91 @@ final class TermJobs {
         return array( 'code' => 'ok', 'target_id' => $target, 'mapped_posts' => $mapped, 'mapping_errors' => $skipped, 'cursor' => $cursor, 'more' => count( $objects ) > 100 );
     }
 
-    /** Bounded maintenance of taxonomy descriptions, independent of AI and translation pause. */
-    public static function sync_links(): void {
+    /** Taxonomy descriptions participate in the same scan generation as posts. */
+    public static function links_pending(): bool {
+        if ( ! self::ready() ) { return false; }
+        $request = get_option( LinkSync::OPTION_REQUEST, array() );
+        $progress = get_option( self::LINK_PROGRESS, array() );
+        return ! empty( $request['token'] ) && ( ( $progress['token'] ?? '' ) !== $request['token'] || empty( $progress['finished'] ) );
+    }
+
+    public static function links_due(): bool {
+        if ( ! self::links_pending() ) { return false; }
+        $error = get_option( self::LINK_ERROR, array() );
+        $request = get_option( LinkSync::OPTION_REQUEST, array() );
+        return ! is_array( $error ) || ( $error['token'] ?? '' ) !== ( $request['token'] ?? '' ) || time() >= (int) ( $error['retry_at'] ?? 0 );
+    }
+
+    /** Keep failed runs visible and let the watchdog retry rather than spinning every 2 seconds. */
+    public static function link_scan_failed( string $code ): void {
+        $request = get_option( LinkSync::OPTION_REQUEST, array() );
+        update_option( self::LINK_ERROR, array( 'code' => $code, 'token' => $request['token'] ?? '', 'retry_at' => time() + 300 ), false );
+    }
+
+    /** Bounded maintenance, with scan/manual/automatic semantics matching LinkSync. */
+    public static function sync_links(): bool {
         global $wpdb;
-        if ( ! self::ready() || ! LinkSync::automatic() ) { return; }
+        if ( ! self::links_due() ) { return false; }
         $lock = 'trans_term_links_' . md5( DB_NAME . ':' . $wpdb->prefix );
-        if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s,0)', $lock ) ) ) { return; }
+        if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s,0)', $lock ) ) ) { return true; }
         try {
-        $cursor = (int) get_option( 'trans_term_link_cursor', 0 );
-        $ids = $wpdb->get_col( $wpdb->prepare( "SELECT term_id FROM {$wpdb->term_taxonomy} WHERE taxonomy IN ('category','post_tag','block_category','block_categories') AND term_id>%d ORDER BY term_id LIMIT 30", $cursor ) );
-        foreach ( $ids as $id ) {
-            $term = get_term( (int) $id );
-            if ( ! $term instanceof \WP_Term || pll_get_term_language( (int) $id, 'slug' ) !== 'en' || ! pll_get_term( (int) $id, 'vi' ) || '' === $term->description ) { continue; }
-            $result = LinkContent::scan( $term->description, array( EnNav::class, 'resolve_url' ), true );
-            if ( $result['content'] === $term->description ) { continue; }
-            // Compare-and-swap only description, preserve IDs, metadata, relationships and editor changes.
-            $changed = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->term_taxonomy} SET description=%s WHERE term_taxonomy_id=%d AND BINARY description=%s", $result['content'], $term->term_taxonomy_id, $term->description ) );
-            if ( 1 === $changed ) {
-                clean_term_cache( (int) $id, $term->taxonomy );
-                update_term_meta( (int) $id, '_trans_term_link_sync', array( 'at' => Jobs::now(), 'changed' => count( $result['changes'] ) ) );
-                do_action( 'litespeed_purge_term', (int) $id );
+            $request = get_option( LinkSync::OPTION_REQUEST, array() );
+            $progress = get_option( self::LINK_PROGRESS, array() );
+            if ( empty( $request['token'] ) ) { return false; }
+            if ( ( $progress['token'] ?? '' ) !== $request['token'] ) {
+                $progress = array( 'token' => $request['token'], 'cursor' => 0, 'scanned' => 0, 'changed' => 0, 'ready' => 0, 'unresolved' => 0, 'conflicts' => 0, 'finished' => 0 );
             }
-        }
-        update_option( 'trans_term_link_cursor', count( $ids ) === 30 ? (int) end( $ids ) : 0, false );
+            if ( ! empty( $progress['finished'] ) ) { return false; }
+            $mode = (int) ( $request['mode'] ?? LinkSync::SCAN );
+            $apply = LinkSync::MANUAL === $mode || ( LinkSync::AUTO === $mode && LinkSync::automatic() );
+            $ids = $wpdb->get_col( $wpdb->prepare( "SELECT term_id FROM {$wpdb->term_taxonomy} WHERE taxonomy IN ('category','post_tag','block_category','block_categories') AND term_id>%d ORDER BY term_id LIMIT 11", (int) $progress['cursor'] ) );
+            if ( $wpdb->last_error ) {
+                self::link_scan_failed( 'term_query_failed' );
+                return false;
+            }
+            $deadline = microtime( true ) + 2;
+            $processed = 0;
+            foreach ( array_slice( $ids, 0, 10 ) as $id ) {
+                $term = get_term( (int) $id );
+                if ( $term instanceof \WP_Term && 'en' === pll_get_term_language( (int) $id, 'slug' ) && pll_get_term( (int) $id, 'vi' ) && '' !== $term->description ) {
+                    // Use the same identity/URL policy as posts, not a weaker taxonomy resolver.
+                    $result = LinkContent::scan( $term->description, array( LinkSync::class, 'resolve' ), $apply );
+                    if ( $apply && $result['content'] !== $term->description ) {
+                        // A pause or newer scan should stop additional writes from this generation.
+                        $latest = get_option( LinkSync::OPTION_REQUEST, array() );
+                        if ( ( $latest['token'] ?? '' ) !== $request['token'] || ( LinkSync::AUTO === $mode && ! LinkSync::automatic() ) ) { return true; }
+                        if ( 'en' !== pll_get_term_language( (int) $id, 'slug' ) || ! pll_get_term( (int) $id, 'vi' ) ) { return true; }
+                        // CAS only description, preserve slug, metadata, relationships and editor changes.
+                        $changed = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->term_taxonomy} SET description=%s WHERE term_taxonomy_id=%d AND BINARY description=%s", $result['content'], $term->term_taxonomy_id, $term->description ) );
+                        if ( false === $changed ) {
+                            self::link_scan_failed( 'term_description_write_failed' );
+                            return false;
+                        }
+                        if ( 0 === $changed ) {
+                            // Do not overwrite concurrent edits; leave it for the next pass.
+                            $progress['conflicts'] = (int) ( $progress['conflicts'] ?? 0 ) + 1;
+                        }
+                        if ( 1 === $changed ) {
+                            clean_term_cache( (int) $id, $term->taxonomy );
+                            update_term_meta( (int) $id, '_trans_term_link_sync', array( 'at' => Jobs::now(), 'changed' => count( $result['changes'] ) ) );
+                            do_action( 'litespeed_purge_term', (int) $id );
+                            $progress['changed'] += array_sum( array_column( $result['changes'], 'count' ) );
+                        }
+                    }
+                    ++$progress['scanned'];
+                    foreach ( $result['links'] as $link ) {
+                        if ( 'ready' === $link['status'] ) { $progress['ready'] += (int) $link['occurrences']; }
+                        elseif ( 'correct' !== $link['status'] ) { $progress['unresolved'] += (int) $link['occurrences']; }
+                    }
+                }
+                $progress['cursor'] = (int) $id;
+                ++$processed;
+                if ( microtime( true ) >= $deadline ) { break; }
+            }
+            if ( count( $ids ) <= 10 && $processed === count( $ids ) ) { $progress['finished'] = time(); }
+            update_option( self::LINK_PROGRESS, $progress, false );
+            delete_option( self::LINK_ERROR );
+            return empty( $progress['finished'] );
         } finally {
             $wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
         }

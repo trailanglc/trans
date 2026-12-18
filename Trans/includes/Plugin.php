@@ -89,15 +89,17 @@ final class Plugin {
 		add_action( 'admin_notices', array( PostAction::class, 'notice' ) );
 		add_action( 'edit_form_after_title', array( PostAction::class, 'review_box' ) );
 		// Core may spawn before the admin enqueue handler, including on ordinary page loads.
-		if ( ! empty( $_SERVER['SERVER_PORT'] ) && 80 === (int) $_SERVER['SERVER_PORT'] ) {
-			add_filter( 'cron_request', array( Queue::class, 'filter_cron_request_loopback' ) );
-		}
+		add_filter( 'cron_request', array( Queue::class, 'filter_cron_request_loopback' ) );
 		add_action( Queue::CRON_HOOK, array( Worker::class, 'cron' ) );
+		// Repair a lost single event even if the previous worker died before its finally block.
+		add_action( LinkSync::WATCHDOG, array( Queue::class, 'schedule_if_needed' ), 5 );
 
 		MenuFrontend::register();
 		FooterSync::register();
 		ThemeChromeLabels::register();
+		FrontendLabels::register();
 		Canonical::register();
+		CategoryPermalinks::register();
 		EnLinkScan::register();
 		EnNav::register_cache_hooks();
 		LinkSync::register();

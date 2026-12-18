@@ -28,6 +28,8 @@ final class Jobs {
 	public const STALE     = 'stale';
 	public const CONFLICT  = 'conflict';
 	public const RECONCILE = 'reconcile';
+	// Per explicit request, not lifetime attempts (which identify historical logs).
+	public const MAX_AUTO_RETRIES = 3;
 
 	/** Loại yêu cầu lúc enqueue — không suy từ target_id sau khi job xong. */
 	public const KIND_TRANSLATE = 'translate';
@@ -206,6 +208,7 @@ final class Jobs {
 			'requested_by'         => $user_id,
 			'request_kind'         => $kind,
 			'attempts'             => (int) ( $prior['attempts'] ?? 0 ) + 1,
+			'auto_retries'         => 0,
 		);
 		if ( $prior ) {
 			if ( ! empty( $prior['batch_id'] ) || ! in_array( $prior['status'], array( self::FAILED, self::STALE, self::COMPLETED ), true ) ) {
@@ -342,10 +345,10 @@ final class Jobs {
 		$at = $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT MIN(CASE WHEN j.status = %s
-					THEN GREATEST(j.available_at, DATE_ADD(j.lease_until, INTERVAL 1 SECOND))
+					THEN GREATEST(j.available_at, COALESCE(DATE_ADD(j.lease_until, INTERVAL 1 SECOND), j.available_at))
 					ELSE j.available_at END)
 				FROM {$table} j LEFT JOIN {$batches} b ON b.id = j.batch_id
-				WHERE (j.status IN (%s, %s) OR (j.status = %s AND j.lease_until IS NOT NULL))
+				WHERE (j.status IN (%s, %s) OR j.status = %s)
 				AND (j.batch_id IS NULL OR j.batch_id = 0 OR (
 					b.cancel_requested = 0 AND b.pause_requested = 0 AND b.status IN (%s, %s)
 				))",
@@ -390,7 +393,7 @@ final class Jobs {
 				"SELECT j.id FROM {$table} j
 				LEFT JOIN {$batches} b ON b.id = j.batch_id
 				WHERE j.available_at <= %s
-				AND (j.status IN (%s, %s) OR (j.status = %s AND j.lease_until IS NOT NULL AND j.lease_until < %s))
+				AND (j.status IN (%s, %s) OR (j.status = %s AND (j.lease_until IS NULL OR j.lease_until < %s)))
 				AND (
 					j.batch_id IS NULL OR j.batch_id = 0
 					OR (
@@ -418,13 +421,14 @@ final class Jobs {
 	/**
 	 * Trả job về RETRY sau một khoảng (vd. batch tạm dừng ngân sách).
 	 */
-	public static function defer_retry( array $job, string $code, string $error, int $delay_seconds = 60 ): bool {
+	public static function defer_retry( array $job, string $code, string $error, int $delay_seconds = 60, bool $count_retry = false ): bool {
 		global $wpdb;
 
 		$available = gmdate( 'Y-m-d H:i:s', time() + max( 5, $delay_seconds ) );
+		$increment = $count_retry ? ', auto_retries = auto_retries + 1' : '';
 		$updated   = $wpdb->query(
 			$wpdb->prepare(
-				'UPDATE ' . Schema::jobs_table() . ' SET status = %s, result_code = %s, error_message = %s, claim_token = NULL, lease_until = NULL, available_at = %s, updated_at = %s WHERE id = %d AND claim_token = %s AND status = %s',
+				'UPDATE ' . Schema::jobs_table() . " SET status = %s, result_code = %s, error_message = %s, claim_token = NULL, lease_until = NULL, available_at = %s, updated_at = %s {$increment} WHERE id = %d AND claim_token = %s AND status = %s AND lease_until >= %s",
 				self::RETRY,
 				$code,
 				self::clip( $error ),
@@ -432,7 +436,8 @@ final class Jobs {
 				self::now(),
 				(int) $job['id'],
 				(string) $job['claim_token'],
-				self::RUNNING
+				self::RUNNING,
+				self::now()
 			)
 		);
 
@@ -458,7 +463,7 @@ final class Jobs {
 			$lease = gmdate( 'Y-m-d H:i:s', time() + self::lease_seconds() );
 			$updated = $wpdb->query(
 				$wpdb->prepare(
-					"UPDATE {$table} SET status = %s, claim_token = %s, lease_until = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND available_at <= %s AND (status IN (%s, %s) OR (status = %s AND lease_until IS NOT NULL AND lease_until < %s))",
+					"UPDATE {$table} SET auto_retries = auto_retries + IF(status = 'running', 1, 0), status = %s, claim_token = %s, lease_until = %s, attempts = attempts + 1, updated_at = %s WHERE id = %d AND available_at <= %s AND (status IN (%s, %s) OR (status = %s AND (lease_until IS NULL OR lease_until < %s)))",
 					self::RUNNING,
 					$token,
 					$lease,
@@ -494,16 +499,17 @@ final class Jobs {
 		global $wpdb;
 		$table = Schema::jobs_table();
 		$lease = gmdate( 'Y-m-d H:i:s', time() + self::lease_seconds() );
+		$now = self::now();
 		$updated = $wpdb->query( $wpdb->prepare(
-			"UPDATE {$table} SET lease_until = %s WHERE id = %d AND status = %s AND claim_token = %s AND lease_until < %s",
-			$lease, $id, self::RUNNING, $token, $lease
+			"UPDATE {$table} SET lease_until = %s WHERE id = %d AND status = %s AND claim_token = %s AND lease_until >= %s AND lease_until < %s",
+			$lease, $id, self::RUNNING, $token, $now, $lease
 		) );
 		if ( 0 !== $updated ) {
 			return 1 === $updated;
 		}
 		// Multiple calls during the same second can leave the timestamp unchanged.
 		$row = self::job( $id );
-		return $row && self::RUNNING === $row['status'] && hash_equals( $token, (string) $row['claim_token'] );
+		return $row && self::RUNNING === $row['status'] && hash_equals( $token, (string) $row['claim_token'] ) && (string) $row['lease_until'] >= self::now();
 	}
 
 	public static function set_run_token( array $job, string $token ): bool {
@@ -555,9 +561,9 @@ final class Jobs {
 				'report_cache_hits'    => max( 0, $hits ),
 				'report_http_requests' => max( 0, $requests ),
 			),
-			array( 'id' => (int) $job['id'] ),
+			array( 'id' => (int) $job['id'], 'claim_token' => (string) $job['claim_token'], 'status' => self::RUNNING ),
 			array( '%d', '%d', '%d' ),
-			array( '%d' )
+			array( '%d', '%s', '%s' )
 		);
 	}
 
@@ -582,14 +588,15 @@ final class Jobs {
 
 		$updated = $wpdb->query(
 			$wpdb->prepare(
-				'UPDATE ' . Schema::jobs_table() . ' SET status = %s, result_code = %s, error_message = %s, claim_token = NULL, lease_until = NULL, updated_at = %s WHERE id = %d AND claim_token = %s AND status = %s',
+				'UPDATE ' . Schema::jobs_table() . ' SET status = %s, result_code = %s, error_message = %s, claim_token = NULL, lease_until = NULL, updated_at = %s WHERE id = %d AND claim_token = %s AND status = %s AND lease_until >= %s',
 				$status,
 				$code,
 				self::clip( $error ),
 				self::now(),
 				(int) $job['id'],
 				(string) $job['claim_token'],
-				self::RUNNING
+				self::RUNNING,
+				self::now()
 			)
 		);
 
@@ -632,7 +639,11 @@ final class Jobs {
 	}
 
 	public static function rebind( int $job_id, string $fingerprint ): void {
-		self::reopen( $job_id, $fingerprint );
+		global $wpdb;
+		$wpdb->query( $wpdb->prepare(
+			'UPDATE ' . Schema::jobs_table() . ' SET provider_fingerprint=%s, status=%s, auto_retries=0, result_code=NULL, error_message=NULL, available_at=%s, updated_at=%s WHERE id=%d AND status IN (%s,%s)',
+			$fingerprint, self::PENDING, self::now(), self::now(), $job_id, self::PENDING, self::RETRY
+		) );
 	}
 
 	/**
@@ -684,7 +695,7 @@ final class Jobs {
 		global $wpdb;
 
 		$request_kind = self::normalize_request_kind( $request_kind, self::KIND_PROPOSE === $request_kind );
-		$set          = 'status = %s, provider_fingerprint = %s, result_code = NULL, error_message = NULL, claim_token = NULL, lease_until = NULL, available_at = %s, updated_at = %s, request_kind = %s';
+		$set          = 'status = %s, provider_fingerprint = %s, result_code = NULL, error_message = NULL, claim_token = NULL, lease_until = NULL, auto_retries = 0, available_at = %s, updated_at = %s, request_kind = %s';
 		$args         = array(
 			self::PENDING,
 			$fingerprint,
@@ -832,6 +843,21 @@ final class Jobs {
 			(string) ( $job['status'] ?? '' ),
 			array( self::FAILED, self::STALE, self::CONFLICT, self::RECONCILE ),
 			true
+		);
+	}
+
+	/** Only after Enqueue has verified the operator's resolved mapping/artifact. */
+	public static function release_review( array $job ): bool {
+		global $wpdb;
+		if ( ! in_array( (string) $job['status'], array( self::RECONCILE, self::CONFLICT ), true ) ) {
+			return false;
+		}
+		return 1 === $wpdb->update(
+			Schema::jobs_table(),
+			array( 'status' => self::FAILED, 'updated_at' => self::now() ),
+			array( 'id' => (int) $job['id'], 'status' => $job['status'], 'attempts' => (int) $job['attempts'] ),
+			array( '%s', '%s' ),
+			array( '%d', '%s', '%d' )
 		);
 	}
 

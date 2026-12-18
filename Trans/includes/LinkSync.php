@@ -92,10 +92,25 @@ final class LinkSync {
 	}
 
 	public static function request_auto_scan(): void {
+		$request = get_option( self::OPTION_REQUEST, array() );
+		$progress = get_option( self::OPTION_PROGRESS, array() );
+		if ( ! empty( $request['token'] ) && in_array( (int) ( $request['mode'] ?? self::AUTO ), array( self::SCAN, self::MANUAL ), true )
+			&& ( ( $progress['token'] ?? '' ) !== $request['token'] || empty( $progress['finished'] ) || TermJobs::links_pending() ) ) {
+			self::$kick = true;
+			return;
+		}
 		self::request_scan( self::AUTO );
 	}
 
 	public static function request_scan( int $mode ): void {
+		$request = get_option( self::OPTION_REQUEST, array() );
+		$progress = get_option( self::OPTION_PROGRESS, array() );
+		// A scan must not cancel a manual sync that has not been fully seeded.
+		if ( self::SCAN === $mode && self::MANUAL === (int) ( $request['mode'] ?? self::SCAN )
+			&& ( ( $progress['token'] ?? '' ) !== ( $request['token'] ?? '' ) || empty( $progress['finished'] ) || TermJobs::links_pending() ) ) {
+			self::$kick = true;
+			return;
+		}
 		update_option( self::OPTION_REQUEST, array( 'token' => wp_generate_uuid4(), 'mode' => $mode ), false );
 		self::$kick = true;
 	}
@@ -190,7 +205,7 @@ final class LinkSync {
 		global $wpdb;
 		$request = get_option( self::OPTION_REQUEST, array() );
 		$progress = get_option( self::OPTION_PROGRESS, array() );
-		if ( empty( $request['token'] ) || ( ! empty( $progress['finished'] ) && $progress['token'] === $request['token'] && time() - (int) $progress['finished'] >= DAY_IN_SECONDS ) ) {
+		if ( empty( $request['token'] ) || ( ! empty( $progress['finished'] ) && $progress['token'] === $request['token'] && time() - (int) $progress['finished'] >= DAY_IN_SECONDS && ! TermJobs::links_pending() ) ) {
 			$request = array( 'token' => wp_generate_uuid4(), 'mode' => self::AUTO );
 			update_option( self::OPTION_REQUEST, $request, false );
 		}
@@ -247,7 +262,7 @@ final class LinkSync {
 		$request = get_option( self::OPTION_REQUEST, array() );
 		$progress = get_option( self::OPTION_PROGRESS, array() );
 		if ( empty( $progress['finished'] ) || ( $request['token'] ?? '' ) !== ( $progress['token'] ?? '' )
-			|| time() - (int) $progress['finished'] >= DAY_IN_SECONDS ) {
+			|| time() - (int) $progress['finished'] >= DAY_IN_SECONDS || TermJobs::links_due() ) {
 			return true;
 		}
 		global $wpdb;
@@ -271,6 +286,13 @@ final class LinkSync {
 		$count = 0;
 		try {
 			$more = self::seed();
+			try {
+				$term_more = TermJobs::sync_links();
+				$more = $more || $term_more;
+			} catch ( \Throwable $e ) {
+				// Watchdog retries without preventing queued posts from progressing.
+				TermJobs::link_scan_failed( 'term_link_scan_failed' );
+			}
 			$deadline = microtime( true ) + 5;
 			$table = Schema::link_work_table();
 			$rows = $wpdb->get_results( $wpdb->prepare(
@@ -350,7 +372,7 @@ final class LinkSync {
 		}
 		$query = (string) ( $parts['query'] ?? '' );
 		parse_str( $query, $params );
-		if ( array_intersect( array_keys( $params ), array( 'lang','s','cat','tag','author','post_type','name','pagename','preview','rest_route','redirect_to','feed','attachment_id' ) ) ) {
+		if ( array_intersect( array_keys( $params ), array( 's','cat','tag','author','post_type','name','pagename','preview','rest_route','redirect_to','feed','attachment_id' ) ) ) {
 			return EnNav::empty_result();
 		}
 		$res = EnNav::resolve_url( $url );
@@ -369,7 +391,7 @@ final class LinkSync {
 		// A previously verified link may no longer resolve after a permalink change.
 		// Never use historical IDs when the live URL identifies a different object.
 		if ( $old && EnNav::STATUS_MISSING === $res['status'] && empty( $res['source_id'] ) && empty( $res['object_id'] )
-			&& ! isset( $params['p'] ) && ! isset( $params['page_id'] ) && '' !== (string) $old['object_type'] ) {
+			&& ! isset( $params['p'] ) && ! isset( $params['page_id'] ) && ! isset( $params['lang'] ) && '' !== (string) $old['object_type'] ) {
 			$id = (int) ( $old['source_id'] ?: $old['target_id'] );
 			$type = (string) $old['object_type'];
 			$candidate = self::identity( $type, $id );
@@ -395,24 +417,7 @@ final class LinkSync {
 	}
 
 	private static function local( string $url ): bool {
-		$p = wp_parse_url( $url );
-		$home = wp_parse_url( home_url( '/' ) );
-		if ( ! is_array( $p ) || ! is_array( $home ) || isset( $p['user'] ) || isset( $p['pass'] ) || preg_match( '/[\x00-\x20\\\\]/', $url ) ) {
-			return false;
-		}
-		if ( isset( $p['scheme'] ) && ! in_array( strtolower( $p['scheme'] ), array( 'http', 'https' ), true ) ) {
-			return false;
-		}
-		if ( isset( $p['host'] ) ) {
-			if ( 0 !== strcasecmp( $p['host'], $home['host'] ?? '' ) || ( $p['port'] ?? null ) !== ( $home['port'] ?? null ) ) {
-				return false;
-			}
-		} elseif ( isset( $p['scheme'] ) || ! str_starts_with( $url, '/' ) || str_starts_with( $url, '//' ) ) {
-			return false;
-		}
-		$base = trailingslashit( $home['path'] ?? '/' );
-		$path = $p['path'] ?? '/';
-		return '/' === $base || str_starts_with( trailingslashit( $path ), $base );
+		return null !== EnNav::local_url( $url );
 	}
 
 	private static function identity( string $type, int $id ): ?array {

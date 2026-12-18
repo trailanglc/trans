@@ -98,7 +98,7 @@ final class ChatClient {
 			'messages' => array(
 				array(
 					'role'    => 'system',
-					'content' => 'You translate Vietnamese segments into natural English. Reply with JSON only, no markdown, shaped as {"segments":[{"id":"...","text":"..."}]}. Return every id once. Keep placeholders such as [[t0]] unchanged, in the same order, and do not add placeholders or HTML tags. When a glossary entry has keep=true, copy its source text unchanged. Otherwise use its translation consistently in titles, headings, and body; grammatical variants of that translation are allowed. Translate each segment in its own context. Do not include the context field in the output.',
+					'content' => 'You translate Vietnamese segments into natural English. Reply with JSON only, no markdown, shaped as {"segments":[{"id":"...","text":"..."}]}. Return every id once. Keep placeholders such as [[t0]] unchanged, in the same order, and do not add placeholders or HTML tags. When a glossary entry has keep=true, copy its source text unchanged. Otherwise use its translation consistently in titles, headings, and body; grammatical variants of that translation are allowed. Translate each segment in its own context. Text already in English, brand names, email addresses, hashtags and URLs may remain unchanged. Never prefix translations with EN:. For shortcode_attr contexts return plain label text, not attribute syntax. Do not include the context field in the output.',
 				),
 				array(
 					'role'    => 'user',
@@ -433,10 +433,15 @@ final class ChatClient {
 		$prompt_known   = is_array( $usage ) && array_key_exists( 'prompt_tokens', $usage );
 		$completion_known = is_array( $usage ) && array_key_exists( 'completion_tokens', $usage );
 
+		// A provider can return parseable but incomplete JSON when generation is interrupted.
+		$interrupted = in_array( $finish, array( 'length', 'content_filter', 'tool_calls', 'function_call' ), true );
+		if ( $interrupted ) {
+			JobLog::note( array( 'phase' => 'http_json', 'reason' => 'generation_interrupted' ) );
+		}
 		return array(
-			'ok'                       => true,
-			'code'                     => 'ok',
-			'message'                  => '',
+			'ok'                       => ! $interrupted,
+			'code'                     => $interrupted ? 'invalid_json' : 'ok',
+			'message'                  => $interrupted ? __( 'API kết thúc sinh bản dịch trước khi hoàn tất. Chưa ghi bản đích.', 'trans' ) : '',
 			'content'                  => $content,
 			'prompt_tokens'            => $prompt_known ? (int) $usage['prompt_tokens'] : 0,
 			'completion_tokens'        => $completion_known ? (int) $usage['completion_tokens'] : 0,

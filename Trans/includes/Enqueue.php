@@ -432,7 +432,36 @@ final class Enqueue {
 		// Chống double-click: đã có job mở (kể cả vừa thử lại) → trả job hiện tại.
 		$open = Jobs::open_for_source( $source_id );
 		if ( is_array( $open ) ) {
-			return self::open_job_result( $open, __( 'Đã có job trạng thái %s.', 'trans' ) );
+			if ( (int) $open['id'] !== $job_id || ! in_array( $open['status'], array( Jobs::CONFLICT, Jobs::RECONCILE ), true ) ) {
+				return self::open_job_result( $open, __( 'Đã có job trạng thái %s.', 'trans' ) );
+			}
+			// An explicit retry is not permission to discard or adopt an ambiguous draft.
+			$linked = Languages::resolve()->translation( $source_id, SiteStatus::TARGET_SLUG );
+			$has_link = null !== $linked && get_post( $linked );
+			$gate = self::gate_source( $source_id, $user_id, (bool) $has_link );
+			if ( null !== $gate ) { return $gate; }
+			if ( $has_link && ! user_can( $user_id, 'edit_post', $linked ) ) {
+				return self::result( 'forbidden', __( 'Bạn không có quyền sửa bản Anh.', 'trans' ), $job_id );
+			}
+			if ( ! $has_link ) {
+				$source = get_post( $source_id );
+				$token = (string) ( $open['run_token'] ?? '' );
+				$ids = '' === $token ? array() : Jobs::posts_for_run( $token );
+				$stored = (int) ( $target['target_id'] ?? 0 );
+				if ( $stored && get_post( $stored ) ) { $ids[] = $stored; }
+				$ids = array_values( array_unique( $ids ) );
+				$draft = $ids[0] ?? 0;
+				if ( ! $source instanceof \WP_Post || TRANS_POLICY_VERSION !== $open['policy_version'] || ! hash_equals( (string) $open['source_hash'], Fingerprint::of_source( $source ) )
+					|| count( $ids ) > 1 || ( $draft && ( '' === $token
+						|| (int) get_post_meta( $draft, '_trans_source_id', true ) !== $source_id
+						|| (string) get_post_meta( $draft, '_trans_relations_done', true ) !== $token ) ) ) {
+					return self::result( 'review_required', __( 'Cần kiểm tra nháp hiện có và liên kết đúng trong Polylang trước khi thử lại. Không tạo bản trùng.', 'trans' ), $job_id, $draft, $open['status'] );
+				}
+			}
+			if ( ! Jobs::release_review( $open ) ) {
+				return self::result( 'in_progress', __( 'Trạng thái job vừa thay đổi. Hãy làm mới.', 'trans' ), $job_id );
+			}
+			$job = Jobs::job( $job_id ) ?? $job;
 		}
 
 		if ( ! Jobs::is_manual_retryable( $job ) ) {

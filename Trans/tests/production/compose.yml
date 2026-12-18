@@ -1,0 +1,50 @@
+# Disposable acceptance environment. Never join the site's Compose project/network.
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: trans_phase6_fixture
+      MARIADB_USER: fixture
+      MARIADB_PASSWORD: fixture-only-password
+      MARIADB_ROOT_PASSWORD: fixture-only-root
+    volumes:
+      - fixture_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    networks: [fixture]
+  cli:
+    image: wordpress:cli-php8.3
+    user: "${TRANS_FIXTURE_UID:?}:${TRANS_FIXTURE_GID:?}"
+    environment:
+      HOME: /tmp
+    working_dir: /fixture
+    entrypoint: ["wp", "--path=/fixture", "--allow-root"]
+    volumes:
+      - fixture_wp:/fixture
+    networks: [fixture]
+  http:
+    image: wordpress:cli-php8.3
+    user: "${TRANS_FIXTURE_UID:?}:${TRANS_FIXTURE_GID:?}"
+    working_dir: /fixture
+    environment:
+      HOME: /tmp
+    entrypoint: ["php", "-S", "0.0.0.0:8080", "-t", "/fixture", "/fixture/wp-content/plugins/Trans/tests/production/http-router.php"]
+    volumes:
+      - fixture_wp:/fixture
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 8080) ? 0 : 1);"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      fixture:
+        aliases: [trans-phase6.invalid]
+networks:
+  fixture:
+    internal: true
+volumes:
+  fixture_db:
+  fixture_wp:

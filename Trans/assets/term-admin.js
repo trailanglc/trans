@@ -28,8 +28,8 @@
       row.querySelectorAll('[data-term-enqueue], [data-term-direct]').forEach(b => b.disabled = blocked || submitting);
       const hint = row.querySelector('[data-term-row-status]');
       if (hint) {
-        hint.textContent = status ? ({pending:'Đang chờ', running:'Đang dịch', mapping:'Đang gắn danh mục'}[status] || status) : '';
-        hint.className = status ? 'trans-queue-badge is-' + (status === 'mapping' ? 'running' : status) : '';
+        hint.textContent = status ? ({pending:'Đang chờ', direct_pending:'Đang chuẩn bị dịch trực tiếp', running:'Đang dịch', mapping:'Đang gắn danh mục'}[status] || status) : '';
+        hint.className = status ? 'trans-queue-badge is-' + (['mapping','direct_pending'].includes(status) ? 'running' : status) : '';
         hint.style.marginInlineStart = status ? '6px' : '';
       }
     });

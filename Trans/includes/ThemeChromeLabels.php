@@ -216,16 +216,14 @@ final class ThemeChromeLabels {
 		$which  = 'theme_mod_header_button_1_link' === current_filter() ? 1 : 2;
 		$status = self::cta_status( $which );
 		if ( ! $status['show'] ) {
-			return $value;
+			// Also clear the link if a theme renders the button outside the
+			// supported header-element arrays.
+			return '';
 		}
-		if ( $status['external'] ) {
-			return $value;
-		}
-		if ( '' !== $status['en_url'] ) {
-			return $status['en_url'];
-		}
-
-		return $value;
+		// For an external destination EnNav returns the original VI URL.
+		// Do not return the already-translated theme_mod value: Polylang may
+		// retain an older CTA string after the source was edited or cleared.
+		return $status['en_url'];
 	}
 
 	/**
@@ -378,11 +376,26 @@ final class ThemeChromeLabels {
 	}
 
 	private static function raw_theme_mod( string $name, string $default ): string {
+		$previous = self::$filtering;
 		self::$filtering = true;
+		// Flatsome can register theme_mods as Polylang string translations.
+		// Its option filter reads the currently loaded PLL_MO catalogue and
+		// can preserve a historical EN value when the VI setting changes.
+		// Trans owns CTA mapping: read the original setting for this one
+		// synchronous call, without altering the language, options, other
+		// translations, or theme-specific theme_mod filters.
+		$catalogue = $GLOBALS['l10n']['pll_string'] ?? null;
+		$suspend = class_exists( 'PLL_MO', false ) && $catalogue instanceof \PLL_MO;
+		if ( $suspend ) {
+			unset( $GLOBALS['l10n']['pll_string'] );
+		}
 		try {
 			$value = get_theme_mod( $name, $default );
 		} finally {
-			self::$filtering = false;
+			if ( $suspend ) {
+				$GLOBALS['l10n']['pll_string'] = $catalogue;
+			}
+			self::$filtering = $previous;
 		}
 
 		return self::as_string( $value );

@@ -330,7 +330,7 @@ final class ThemeChromeAdmin {
 
 		echo '<div class="trans-chrome-summary" role="status">';
 		echo '<p class="trans-chrome-summary__item"><strong>' . esc_html__( 'Menu EN', 'trans' ) . '</strong> ' . esc_html( $menu_text ) . '</p>';
-		echo '<p class="trans-chrome-summary__item"><strong>' . esc_html__( 'Footer /en/', 'trans' ) . '</strong> ' . esc_html( $guest ) . '</p>';
+		echo '<p class="trans-chrome-summary__item"><strong>' . esc_html__( 'Footer EN', 'trans' ) . '</strong> ' . esc_html( $guest ) . '</p>';
 		echo '<p class="trans-chrome-summary__item"><strong>' . esc_html__( 'Link', 'trans' ) . '</strong> ' . esc_html( $links ) . '</p>';
 		echo '</div>';
 	}
@@ -400,7 +400,7 @@ final class ThemeChromeAdmin {
 			echo '<div class="notice notice-warning"><p>' . esc_html(
 				sprintf(
 					/* translators: %s: location names. */
-					__( 'Các vị trí đang dùng menu Việt tạm trên /en/: %s.', 'trans' ),
+					__( 'Các vị trí đang dùng menu Việt tạm trên bản Anh: %s.', 'trans' ),
 					implode( ', ', $fallback_locs )
 				)
 			) . '</p></div>';
@@ -576,7 +576,7 @@ final class ThemeChromeAdmin {
 		) . '</p>';
 
 		$guest = self::footer_guest_label( $footer_info );
-		echo '<p><strong>' . esc_html__( 'Khách /en/ đang thấy:', 'trans' ) . '</strong> ' . esc_html( $guest ) . '</p>';
+		echo '<p><strong>' . esc_html__( 'Khách bản Anh đang thấy:', 'trans' ) . '</strong> ' . esc_html( $guest ) . '</p>';
 
 		$source_id = (int) ( $footer_info['source_block_id'] ?? 0 );
 		$target_id = (int) ( $footer_info['target_block_id'] ?? 0 );
@@ -636,7 +636,7 @@ final class ThemeChromeAdmin {
 			submit_button( $label, $primary, 'submit', false );
 			echo '</form>';
 			echo '<p class="description">' . esc_html__(
-				'Nháp Anh → /en/ vẫn thấy footer Việt. Bấm Xuất bản footer tiếng Anh trên thẻ Bản Anh (không cần vào UX Builder). Trang / giữ footer Việt.',
+				'Nháp Anh → bản Anh vẫn thấy footer Việt. Bấm Xuất bản footer tiếng Anh trên thẻ Bản Anh (không cần vào UX Builder). Bản Việt giữ footer Việt.',
 				'trans'
 			) . '</p>';
 		}
@@ -1191,7 +1191,7 @@ final class ThemeChromeAdmin {
 			$html = '<span class="trans-chrome-badge trans-chrome-badge--muted">' . esc_html__( 'Chưa gán EN', 'trans' ) . '</span>';
 			if ( $vi > 0 ) {
 				$html .= ' <span class="trans-chrome-badge trans-chrome-badge--warn">' . esc_html__(
-					'Fallback VI trên /en/',
+					'Fallback VI trên bản Anh',
 					'trans'
 				) . '</span> #' . esc_html( (string) $vi );
 			}

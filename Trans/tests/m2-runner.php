@@ -16,6 +16,9 @@ if ( ! defined( 'TRANS_USE_FAKE_PROVIDER' ) ) {
 	define( 'TRANS_USE_FAKE_PROVIDER', true );
 }
 
+require_once __DIR__ . '/_fixture-baseline.php';
+$GLOBALS['trans_m2_baseline'] = trans_test_site_baseline();
+
 $GLOBALS['trans_m2_failures'] = 0;
 $created = array();
 
@@ -40,7 +43,7 @@ function trans_m2_track( int $id ): int {
 register_shutdown_function(
 	static function () use ( &$created ): void {
 		foreach ( array_reverse( array_unique( $created ) ) as $id ) {
-			if ( in_array( (int) $id, array( 10, 97, 334, 578, 579 ), true ) ) {
+			if ( isset( $GLOBALS['trans_m2_baseline']['posts'][(int) $id] ) ) {
 				continue;
 			}
 			wp_delete_post( (int) $id, true );
@@ -308,19 +311,7 @@ register_shutdown_function(
 	}
 );
 
-trans_m2_assert( (int) get_option( 'page_on_front' ) === 97, 'giữ trang chủ 97' );
-$kept_334 = (bool) get_post( 334 );
-$kept_578 = (bool) get_post( 578 );
-$kept_579 = (bool) get_post( 579 );
-if ( $kept_334 && $kept_578 && $kept_579
-	&& function_exists( 'pll_get_post_language' )
-	&& 'vi' === (string) pll_get_post_language( 578, 'slug' ) ) {
-	trans_m2_assert( true, 'giữ 334 và 578↔579' );
-} else {
-	trans_m2_assert( $kept_334, 'giữ bài 334' );
-	echo 'ok bỏ qua fixture 578/579 (không có trên DB test)' . PHP_EOL;
-}
-trans_m2_assert( '/%postname%/' === (string) get_option( 'permalink_structure' ), 'giữ permalink' );
+trans_test_assert_baseline( $GLOBALS['trans_m2_baseline'], 'trans_m2_assert' );
 
 echo 'failures=' . (int) $GLOBALS['trans_m2_failures'] . PHP_EOL;
 exit( (int) $GLOBALS['trans_m2_failures'] > 0 ? 1 : 0 );

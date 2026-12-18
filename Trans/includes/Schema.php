@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class Schema {
 
-	public const VERSION = 14;
+	public const VERSION = 15;
 
 	public const OPTION = 'trans_schema_version';
 
@@ -151,6 +151,7 @@ final class Schema {
 			policy_version varchar(32) NOT NULL,
 			status varchar(20) NOT NULL,
 			attempts smallint(5) unsigned NOT NULL DEFAULT 0,
+			auto_retries smallint(5) unsigned NOT NULL DEFAULT 0,
 			available_at datetime NOT NULL,
 			lease_until datetime NULL,
 			claim_token char(32) NULL,
@@ -401,7 +402,7 @@ final class Schema {
 		foreach ( array( $targets, $jobs, $groups, $cache, $proposals, $batches, $batch_items, $attempts, $logs, $link_index, $link_work, $link_logs, $term_jobs ) as $table ) {
 			$columns = $wpdb->get_col( "SHOW COLUMNS FROM `{$table}`" );
 			if ( empty( $columns )
-				|| ( $jobs === $table && array_diff( array( 'requested_by', 'group_id', 'request_kind' ), $columns ) )
+				|| ( $jobs === $table && array_diff( array( 'requested_by', 'group_id', 'request_kind', 'auto_retries' ), $columns ) )
 				|| ( $batches === $table && ! in_array( 'estimate_cursor', $columns, true ) )
 				|| ( $link_index === $table && array_diff( array( 'post_id', 'url_hash', 'reason', 'scan_token', 'status' ), $columns ) )
 				|| ( $term_jobs === $table && array_diff( array( 'active_source', 'target_hash', 'map_cursor', 'details' ), $columns ) )

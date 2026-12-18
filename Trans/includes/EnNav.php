@@ -94,7 +94,7 @@ final class EnNav {
 			return self::resolve_term( $object_id, $taxonomy );
 		}
 
-		if ( $object_id > 0 && in_array( $type, array( 'post_type', 'post_type_archive' ), true ) ) {
+		if ( $object_id > 0 && 'post_type' === $type ) {
 			return self::resolve_post( $object_id );
 		}
 
@@ -128,7 +128,7 @@ final class EnNav {
 
 		$map  = Languages::resolve();
 		$lang = $map->language( $post_id );
-		$front = (int) get_option( 'page_on_front' );
+		$front = 'page' === get_option( 'show_on_front' ) ? (int) get_option( 'page_on_front' ) : 0;
 
 		// Đã là bản EN publish.
 		if ( SiteStatus::TARGET_SLUG === $lang ) {
@@ -472,17 +472,11 @@ final class EnNav {
 			);
 		}
 
-		$home_host = (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST );
-		$link_host = isset( $parts['host'] ) ? (string) $parts['host'] : '';
-		if ( '' !== $link_host && 0 !== strcasecmp( $link_host, $home_host ) ) {
-			return array_merge(
-				self::empty_result( self::STATUS_EXTERNAL ),
-				array(
-					'url'    => $url,
-					'usable' => true,
-				)
-			);
+		$absolute = self::local_url( $url );
+		if ( null === $absolute ) {
+			return array_replace( self::empty_result( self::STATUS_EXTERNAL ), array( 'url' => $url, 'usable' => true ) );
 		}
+		$parts = wp_parse_url( $absolute );
 
 		// Chỉ fragment trên cùng trang.
 		$path = isset( $parts['path'] ) ? (string) $parts['path'] : '';
@@ -499,35 +493,16 @@ final class EnNav {
 		$query = isset( $parts['query'] ) ? (string) $parts['query'] : '';
 		$frag  = isset( $parts['fragment'] ) ? (string) $parts['fragment'] : '';
 
-		$home = untrailingslashit( home_url( '/' ) );
-		// Bỏ query/fragment khi so home.
-		$path_url = $url;
-		if ( false !== strpos( $path_url, '?' ) ) {
-			$path_url = strstr( $path_url, '?', true ) ?: $path_url;
-		}
-		if ( false !== strpos( $path_url, '#' ) ) {
-			$path_url = strstr( $path_url, '#', true ) ?: $path_url;
-		}
-		$path_url = untrailingslashit( $path_url );
-		$path_only = untrailingslashit( (string) ( wp_parse_url( $path_url, PHP_URL_PATH ) ?? '' ) );
-		$en_home_urls = array( $home, untrailingslashit( home_url() ) );
+		$homes = array( (string) get_option( 'home' ) );
 		if ( function_exists( 'pll_home_url' ) ) {
-			$pll_en = pll_home_url( SiteStatus::TARGET_SLUG );
-			$pll_vi = pll_home_url( SiteStatus::SOURCE_SLUG );
-			if ( is_string( $pll_en ) && '' !== $pll_en ) {
-				$en_home_urls[] = untrailingslashit( $pll_en );
-			}
-			if ( is_string( $pll_vi ) && '' !== $pll_vi ) {
-				$en_home_urls[] = untrailingslashit( $pll_vi );
-			}
+			$homes[] = (string) pll_home_url( SiteStatus::SOURCE_SLUG );
+			$homes[] = (string) pll_home_url( SiteStatus::TARGET_SLUG );
 		}
-		// /en hoặc /en/ (prefix ngôn ngữ) cũng là home đích.
-		$en_home_urls[] = untrailingslashit( home_url( '/' . SiteStatus::TARGET_SLUG ) );
-		$en_home_urls   = array_values( array_unique( array_filter( $en_home_urls ) ) );
 		$route_query = array();
 		parse_str( $query, $route_query );
 		if ( isset( $route_query['p'] ) || isset( $route_query['page_id'] ) || isset( $route_query['attachment_id'] ) ) {
-			$post_id = url_to_postid( $url );
+			if ( array_intersect( array_keys( $route_query ), array( 'lang', 's', 'cat', 'tag', 'author', 'post_type', 'name', 'pagename', 'preview', 'rest_route', 'redirect_to', 'feed' ) ) ) { return self::empty_result(); }
+			$post_id = url_to_postid( $absolute );
 			if ( $post_id > 0 ) {
 				// The EN permalink contains its own routing parameters.
 				$extra = array_filter( explode( '&', $query ), static fn( $part ) => ! preg_match( '/^(?:p|page_id|attachment_id)=/', $part ) );
@@ -535,26 +510,22 @@ final class EnNav {
 			}
 			return self::empty_result();
 		}
-		$is_home_path   = '/' === $url || '' === $path_only || '/' === $path_only
-			|| '/' . SiteStatus::TARGET_SLUG === $path_only
-			|| in_array( $path_url, $en_home_urls, true );
-		if ( $is_home_path ) {
-			$resolved = self::resolve_home();
-			return self::append_query_fragment( $resolved, $query, $frag );
+		// Match actual configured homes, including query-language mode. Never infer /en/.
+		foreach ( $homes as $home ) {
+			$extra = self::home_extra_query( $absolute, $home );
+			if ( null !== $extra ) {
+				return self::append_query_fragment( self::resolve_home(), $extra, $frag );
+			}
 		}
-
-		$post_id = url_to_postid( $url );
-		if ( $post_id <= 0 && '' !== $path ) {
-			$scheme    = isset( $parts['scheme'] ) ? (string) $parts['scheme'] : ( is_ssl() ? 'https' : 'http' );
-			$host_part = '' !== $link_host ? $link_host : $home_host;
-			$port = $parts['port'] ?? wp_parse_url( home_url(), PHP_URL_PORT );
-			$post_id = url_to_postid( $scheme . '://' . $host_part . ( $port ? ':' . $port : '' ) . $path );
+		if ( array_intersect( array_keys( $route_query ), array( 'lang', 's', 'cat', 'tag', 'author', 'post_type', 'name', 'pagename', 'preview', 'rest_route', 'redirect_to', 'feed' ) ) ) {
+			return self::empty_result();
 		}
+		$post_id = url_to_postid( $absolute );
 		if ( $post_id > 0 ) {
 			return self::append_query_fragment( self::resolve_post( $post_id ), $query, $frag );
 		}
 
-		$term = self::url_to_term( $url, $path );
+		$term = self::url_to_term( $absolute, $path );
 		if ( null !== $term ) {
 			return self::append_query_fragment(
 				self::resolve_term( (int) $term['term_id'], (string) $term['taxonomy'] ),
@@ -591,7 +562,7 @@ final class EnNav {
 	 * }
 	 */
 	public static function resolve_home(): array {
-		$front = (int) get_option( 'page_on_front' );
+		$front = 'page' === get_option( 'show_on_front' ) ? (int) get_option( 'page_on_front' ) : 0;
 		if ( $front > 0 ) {
 			$resolved = self::resolve_post( $front );
 			if ( $resolved['usable'] ) {
@@ -674,85 +645,129 @@ final class EnNav {
 		);
 	}
 
-	/**
-	 * Lần theo redirect cùng host (chỉ admin/test). Không dùng trên guest.
-	 *
-	 * @return array{ok: bool, final_url: string, hops: list<string>, code: string, message: string}
-	 */
+	/** Convert a recognized same-origin site URL into absolute form; leave other sites untouched. */
+	public static function local_url( string $url ): ?string {
+		if ( '' === $url || preg_match( '/[\x00-\x20\\\\]/', $url ) || str_starts_with( $url, '//' ) ) {
+			return null;
+		}
+		$home = (string) get_option( 'home' );
+		$base = wp_parse_url( $home );
+		$p = wp_parse_url( $url );
+		if ( ! is_array( $base ) || ! is_array( $p ) || empty( $base['host'] ) || isset( $p['user'] ) || isset( $p['pass'] ) ) {
+			return null;
+		}
+		$scheme = strtolower( $base['scheme'] ?? '' );
+		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) { return null; }
+		$port = $base['port'] ?? ( 'https' === $scheme ? 443 : 80 );
+		if ( isset( $p['host'] ) ) {
+			if ( strtolower( $p['scheme'] ?? '' ) !== $scheme || 0 !== strcasecmp( $p['host'], $base['host'] ) || ( $p['port'] ?? ( 'https' === $scheme ? 443 : 80 ) ) !== $port ) {
+				return null;
+			}
+			$absolute = $url;
+		} elseif ( ! isset( $p['scheme'] ) && str_starts_with( $url, '/' ) ) {
+			$absolute = $scheme . '://' . $base['host'] . ( isset( $base['port'] ) ? ':' . $base['port'] : '' ) . $url;
+		} else {
+			return null;
+		}
+		$base_path = rtrim( $base['path'] ?? '/', '/' );
+		$path = $p['path'] ?? '/';
+		foreach ( explode( '/', rawurldecode( $path ) ) as $segment ) {
+			if ( '.' === $segment || '..' === $segment || str_contains( $segment, chr( 92 ) ) ) { return null; }
+		}
+		if ( '' !== $base_path && $path !== $base_path && ! str_starts_with( $path, $base_path . '/' ) ) { return null; }
+		return $absolute;
+	}
+
+	/** Return only non-routing query parameters when the actual home route matches. */
+	public static function home_extra_query( string $url, string $home ): ?string {
+		if ( '' === $home ) { return null; }
+		$without_query = static fn( string $value ): string => preg_split( '/[?#]/', $value, 2 )[0];
+		if ( ! self::same_route( $without_query( $url ), $without_query( $home ) ) ) { return null; }
+		$actual = array(); $expected = array();
+		parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $actual );
+		parse_str( (string) wp_parse_url( $home, PHP_URL_QUERY ), $expected );
+		foreach ( $expected as $key => $value ) {
+			if ( ! isset( $actual[$key] ) || $actual[$key] !== $value ) { return null; }
+		}
+		$remaining = array_diff_key( $actual, $expected );
+		if ( array_intersect( array_keys( $remaining ), array( 'lang', 'p', 'page_id', 'attachment_id', 's', 'cat', 'tag', 'author', 'post_type', 'name', 'pagename', 'preview', 'rest_route', 'redirect_to', 'feed' ) ) ) { return null; }
+		// Keep original encoding/order of the extra query string, not a rebuilt query.
+		$raw = (string) wp_parse_url( $url, PHP_URL_QUERY );
+		$parts = array_filter( explode( '&', $raw ), static function ( string $part ) use ( $expected ): bool {
+			$key = urldecode( explode( '=', $part, 2 )[0] );
+			return '' !== $part && ! array_key_exists( $key, $expected );
+		} );
+		return implode( '&', $parts );
+	}
+
+	/** Exact public route identity; normalize only trailing slash, not language/path/query. */
+	public static function same_route( string $a, string $b ): bool {
+		$origin = (string) get_option( 'home' );
+		$normalize = static function ( string $url ) use ( $origin ): ?array {
+			if ( '' === $url || preg_match( '/[\x00-\x20\\\\]/', $url ) ) {
+				return null;
+			}
+			if ( str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' ) ) {
+				$url = \WP_Http::make_absolute_url( $url, $origin );
+			}
+			$p = wp_parse_url( $url );
+			if ( ! is_array( $p ) || empty( $p['host'] ) || ! in_array( strtolower( $p['scheme'] ?? '' ), array( 'http', 'https' ), true ) || isset( $p['user'] ) || isset( $p['pass'] ) ) {
+				return null;
+			}
+			$scheme = strtolower( $p['scheme'] );
+			return array( $scheme, strtolower( $p['host'] ), $p['port'] ?? ( 'https' === $scheme ? 443 : 80 ), rtrim( $p['path'] ?? '/', '/' ), $p['query'] ?? '' );
+		};
+		$first = $normalize( $a );
+		return null !== $first && $first === $normalize( $b );
+	}
+
+	/** Admin-only probe: never follow an unconfigured origin or skip TLS validation. */
 	public static function follow_redirects( string $url, int $max_hops = 5 ): array {
-		$home_host = (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST );
-		$hops      = array();
-		$current   = $url;
+		$home = (string) get_option( 'home' );
+		$home_parts = wp_parse_url( $home );
+		$hops = array();
+		$seen = array();
+		$current = $url;
+		$fail = static function ( string $code, string $message ) use ( &$current, &$hops ): array {
+			return array( 'ok' => false, 'final_url' => $current, 'hops' => $hops, 'code' => $code, 'message' => $message );
+		};
 
-		for ( $i = 0; $i < $max_hops; $i++ ) {
-			$parts = wp_parse_url( $current );
-			if ( ! is_array( $parts ) ) {
-				return array(
-					'ok'        => false,
-					'final_url' => $current,
-					'hops'      => $hops,
-					'code'      => 'invalid_url',
-					'message'   => __( 'URL không hợp lệ.', 'trans' ),
-				);
+		for ( $i = 0; $i <= max( 0, min( 5, $max_hops ) ); $i++ ) {
+			$p = wp_parse_url( $current );
+			if ( ! is_array( $p ) || ! is_array( $home_parts ) || empty( $p['host'] ) || isset( $p['user'] ) || isset( $p['pass'] )
+				|| preg_match( '/[\x00-\x20\\\\]/', $current ) || ! in_array( strtolower( $p['scheme'] ?? '' ), array( 'http', 'https' ), true ) ) {
+				return $fail( 'invalid_url', __( 'URL không hợp lệ.', 'trans' ) );
 			}
-			$host = isset( $parts['host'] ) ? (string) $parts['host'] : $home_host;
-			if ( 0 !== strcasecmp( $host, $home_host ) ) {
-				return array(
-					'ok'        => false,
-					'final_url' => $current,
-					'hops'      => $hops,
-					'code'      => 'offsite',
-					'message'   => __( 'Redirect ra ngoài site — dừng.', 'trans' ),
-				);
+			$scheme = strtolower( $p['scheme'] );
+			$home_scheme = strtolower( $home_parts['scheme'] ?? '' );
+			if ( 0 !== strcasecmp( $p['host'], $home_parts['host'] ?? '' ) || $scheme !== $home_scheme
+				|| ( $p['port'] ?? ( 'https' === $scheme ? 443 : 80 ) ) !== ( $home_parts['port'] ?? ( 'https' === $home_scheme ? 443 : 80 ) ) ) {
+				return $fail( 'offsite', __( 'Redirect ra ngoài origin website — dừng.', 'trans' ) );
 			}
-
-			$response = wp_remote_head(
-				$current,
-				array(
-					'timeout'     => 8,
-					'redirection' => 0,
-					'sslverify'   => false,
-				)
-			);
+			if ( isset( $seen[ $current ] ) ) {
+				return $fail( 'redirect_loop', __( 'Vòng lặp redirect.', 'trans' ) );
+			}
+			$seen[ $current ] = true;
+			$response = wp_remote_head( $current, array( 'timeout' => 4, 'redirection' => 0, 'sslverify' => true ) );
 			if ( is_wp_error( $response ) ) {
-				return array(
-					'ok'        => false,
-					'final_url' => $current,
-					'hops'      => $hops,
-					'code'      => 'request_failed',
-					'message'   => $response->get_error_message(),
-				);
+				return $fail( 'request_failed', $response->get_error_message() );
 			}
 			$code = (int) wp_remote_retrieve_response_code( $response );
 			$hops[] = $current . ' → ' . $code;
-			if ( $code >= 300 && $code < 400 ) {
+			if ( in_array( $code, array( 301, 302, 303, 307, 308 ), true ) ) {
 				$loc = (string) wp_remote_retrieve_header( $response, 'location' );
 				if ( '' === $loc ) {
-					break;
+					return $fail( 'missing_location', __( 'Redirect thiếu Location.', 'trans' ) );
 				}
-				if ( str_starts_with( $loc, '/' ) ) {
-					$loc = home_url( $loc );
-				}
-				$current = $loc;
+				$current = \WP_Http::make_absolute_url( $loc, $current );
 				continue;
 			}
-
-			return array(
-				'ok'        => true,
-				'final_url' => $current,
-				'hops'      => $hops,
-				'code'      => 'ok',
-				'message'   => '',
-			);
+			if ( 200 !== $code ) {
+				return $fail( 'http_' . $code, sprintf( __( 'HTTP %d — chưa xác nhận được URL công khai.', 'trans' ), $code ) );
+			}
+			return array( 'ok' => true, 'final_url' => $current, 'hops' => $hops, 'code' => 'ok', 'message' => '' );
 		}
-
-		return array(
-			'ok'        => false,
-			'final_url' => $current,
-			'hops'      => $hops,
-			'code'      => 'too_many_hops',
-			'message'   => __( 'Quá nhiều redirect.', 'trans' ),
-		);
+		return $fail( 'too_many_hops', __( 'Quá nhiều redirect.', 'trans' ) );
 	}
 
 	public static function bump_generation(): void {
@@ -882,9 +897,7 @@ final class EnNav {
 				if ( is_wp_error( $link ) ) {
 					continue;
 				}
-				$a = untrailingslashit( rawurldecode( (string) wp_parse_url( $link, PHP_URL_PATH ) ) );
-				$b = untrailingslashit( rawurldecode( $path ) );
-				if ( $a === $b ) {
+				if ( self::home_extra_query( $url, (string) $link ) !== null ) {
 					$matches[] = array( 'term_id' => (int) $term->term_id, 'taxonomy' => $taxonomy );
 				}
 			}

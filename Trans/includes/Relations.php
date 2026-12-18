@@ -51,6 +51,9 @@ final class Relations {
 		$content  = $links['content'];
 		$warnings = array_merge( $warnings, $links['warnings'] );
 
+		if ( ! Worker::renew_claims() ) {
+			throw new WorkerInterrupt( 'lost_claim' );
+		}
 		if ( $content !== (string) $draft->post_content ) {
 			self::without_kses(
 				static function () use ( $draft_id, $content ): void {

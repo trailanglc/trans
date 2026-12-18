@@ -11,6 +11,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/_fixture-baseline.php';
+$GLOBALS['trans_api02_baseline'] = trans_test_site_baseline();
+
 $GLOBALS['trans_api02_failures'] = 0;
 $GLOBALS['trans_api02_calls']    = array();
 $GLOBALS['trans_api02_posts']    = array();
@@ -49,7 +52,7 @@ function trans_api02_cleanup(): void {
 		$ids[] = (int) $post_id;
 	}
 	foreach ( array_unique( array_map( 'intval', $ids ) ) as $post_id ) {
-		if ( in_array( $post_id, array( 334, 578, 579 ), true ) ) {
+		if ( isset( $GLOBALS['trans_api02_baseline']['posts'][$post_id] ) ) {
 			continue;
 		}
 		\Trans\Jobs::delete_for_source( $post_id );
@@ -176,11 +179,13 @@ $GLOBALS['trans_api02_responder'] = static function ( string $body ): array {
 	return trans_api02_completion( (string) wp_json_encode( array( 'segments' => $out ) ) );
 };
 
+// Distinct cache namespace for this run; do not purge other tests' cache.
+$fixture_model = 'fixture-model-' . bin2hex( random_bytes( 8 ) );
 update_option(
 	\Trans\Settings::OPTION,
 	array(
 		'base_url'       => 'https://api.example.test/v1',
-		'model'          => 'fixture-model',
+		'model'          => $fixture_model,
 		'confirmed_host' => 'api.example.test',
 	),
 	false
@@ -192,11 +197,11 @@ trans_api02_assert( $glossary['ok'], 'parse glossary hợp lệ' );
 $kept = \Trans\Settings::sanitize(
 	array(
 		'base_url' => 'https://api.example.test/v1',
-		'model'    => 'fixture-model',
+		'model'    => $fixture_model,
 		'api_key'  => '',
 	)
 );
-trans_api02_assert( 'fixture-model' === $kept['model'] && str_contains( \Trans\Glossary::text(), 'xả kèo => hedge the bet' ), 'lưu URL khi ô glossary không gửi thì giữ glossary' );
+trans_api02_assert( $fixture_model === $kept['model'] && str_contains( \Trans\Glossary::text(), 'xả kèo => hedge the bet' ), 'lưu URL khi ô glossary không gửi thì giữ glossary' );
 $invalid = \Trans\Glossary::parse( "xả kèo hedge\n" );
 trans_api02_assert( ! $invalid['ok'], 'dòng glossary sai bị từ chối' );
 
@@ -251,9 +256,11 @@ $job  = \Trans\Jobs::latest_for_source( $source );
 $usage = $draft > 0 ? get_post_meta( $draft, '_trans_usage', true ) : array();
 $calls = array_slice( $GLOBALS['trans_api02_calls'], $before );
 $sent_sentence = 0;
+$sent_segments = 0;
 foreach ( $calls as $call ) {
 	$payload = trans_api02_user_payload( $call['body'] );
 	$pieces  = is_array( $payload ) && isset( $payload['segments'] ) && is_array( $payload['segments'] ) ? $payload['segments'] : array();
+	$sent_segments += count( $pieces );
 	foreach ( $pieces as $piece ) {
 		if ( is_array( $piece ) && str_contains( (string) ( $piece['text'] ?? '' ), $sentence ) ) {
 			++$sent_sentence;
@@ -262,8 +269,12 @@ foreach ( $calls as $call ) {
 }
 trans_api02_assert( 'queued' === $queued['code'] && isset( $worked[0]['code'] ) && 'draft_created' === $worked[0]['code'], 'worker tạo nháp từ fixture glossary' );
 trans_api02_assert( is_array( $usage ) && (int) $usage['http_requests'] === count( $calls ) && (int) $usage['http_requests'] === (int) $job['report_http_requests'], 'số request HTTP khớp lượt gọi kể cả payload job' );
-trans_api02_assert( is_array( $usage ) && (int) $usage['segments'] > (int) $usage['cache_hits'] && (int) $usage['cache_hits'] >= 1 && (int) $usage['cache_hits'] === (int) $job['report_cache_hits'], 'đoạn trùng cùng ngữ cảnh là cache hit' );
+// A cold-cache duplicate is an alias of a pending segment, not a hit on a
+// previously cached translation. Verify accounting and dedup independently.
+printf( "cold_cache_segments=%d hits=%d sent=%d job_hits=%d\n", (int) ( $usage['segments'] ?? 0 ), (int) ( $usage['cache_hits'] ?? 0 ), $sent_segments, (int) ( $job['report_cache_hits'] ?? 0 ) );
+trans_api02_assert( is_array( $usage ) && is_array( $job ) && isset( $usage['cache_hits'], $job['report_cache_hits'], $usage['segments'], $job['report_segments'] ) && 0 === (int) $usage['cache_hits'] && 0 === (int) $job['report_cache_hits'] && (int) $usage['segments'] === (int) $job['report_segments'] && (int) $usage['segments'] === $sent_segments + 1, 'cache lạnh không có hit; một segment trùng được gộp khi gửi API' );
 trans_api02_assert( 2 === $sent_sentence, 'câu trùng khác đề mục vẫn được gửi riêng, đoạn trùng cùng đề mục chỉ một lần' );
+trans_api02_assert( $post instanceof WP_Post && 3 === substr_count( (string) $post->post_content, '<p>EN Người chơi nên hedge the bet sớm.</p>' ), 'ghép đủ ba đoạn, không mất đoạn trùng sau dedup' );
 trans_api02_assert( $post instanceof WP_Post && str_contains( (string) $post->post_title, 'hedge the bet' ) && str_contains( (string) $post->post_title, '58WIN' ) && str_contains( (string) $post->post_content, 'id="muc-1"' ) && str_contains( (string) $post->post_content, 'href="#muc-1"' ), 'tiêu đề dùng glossary, giữ thương hiệu và anchor mục lục' );
 trans_api02_assert( $post instanceof WP_Post && str_contains( (string) $post->post_content, '<h2 id="muc-1">EN Cách hedge the bet</h2>' ) && str_contains( (string) $post->post_content, 'href="https://example.com/huong-dan"' ), 'H2 dùng cùng thuật ngữ và giữ link' );
 trans_api02_assert( $post instanceof WP_Post && str_contains( (string) $post->post_content, 'EN Hãy hedge the bet khi tỷ lệ đổi.' ) && str_contains( (string) $post->post_content, 'EN Xem <a href="https://example.com/huong-dan">hướng dẫn</a>.' ), 'hai câu khác nhau được dịch theo ngữ cảnh và giữ định dạng link' );
@@ -272,7 +283,7 @@ trans_api02_assert( is_array( $warnings ) && array() === $warnings, 'kết quả
 
 $again_before = count( $GLOBALS['trans_api02_calls'] );
 $again        = \Trans\Translator::translate_post( get_post( $source ) );
-trans_api02_assert( $again['ok'] && 0 === $again['http_requests'] && $again['cache_hits'] === $again['segments'] && count( $GLOBALS['trans_api02_calls'] ) === $again_before, 'chạy lại khi khóa khớp thì không gọi HTTP' );
+trans_api02_assert( $again['ok'] && 0 === $again['http_requests'] && $again['cache_hits'] === $again['segments'] && $again['segments'] === (int) ( $usage['segments'] ?? 0 ) && $post instanceof WP_Post && $again['content'] === $post->post_content && count( $GLOBALS['trans_api02_calls'] ) === $again_before, 'chạy lại khi khóa khớp thì không gọi HTTP' );
 
 $old_key = \Trans\SegmentCache::key( 'body', 'Cách xả kèo', $sentence );
 $shifted = \Trans\Glossary::parse( "58WIN => =\nxả kèo => cover the bet\n" );
@@ -368,14 +379,7 @@ $GLOBALS['trans_api02_responder'] = $previous_responder;
 $calls_before_fake = count( $GLOBALS['trans_api02_calls'] );
 trans_api02_assert( str_starts_with( \Trans\FakeProvider::translate( 'Xin chào' ), 'EN:' ) && count( $GLOBALS['trans_api02_calls'] ) === $calls_before_fake, 'dấu EN: của FakeProvider không phát request' );
 
-$kept_578 = get_post( 578 );
-$kept_579 = get_post( 579 );
-if ( $kept_578 instanceof WP_Post || $kept_579 instanceof WP_Post ) {
-	trans_api02_assert( $kept_578 instanceof WP_Post && $kept_579 instanceof WP_Post, 'giữ fixture giả lập 578 và 579' );
-} else {
-	echo 'ok bỏ qua fixture 578/579 (không có trên staging)' . PHP_EOL;
-}
-trans_api02_assert( 'publish' === get_post_status( 334 ) && 97 === (int) get_option( 'page_on_front' ), 'giữ bài 334 và trang chủ' );
+trans_test_assert_baseline( $GLOBALS['trans_api02_baseline'], 'trans_api02_assert' );
 
 echo 'failures=' . (int) $GLOBALS['trans_api02_failures'] . "\n";
 exit( (int) $GLOBALS['trans_api02_failures'] > 0 ? 1 : 0 );

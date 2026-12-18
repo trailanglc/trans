@@ -46,6 +46,9 @@ final class TermAdmin {
             'empty_vi_description_check_language' => 'Nguồn Việt thiếu mô tả; kiểm tra ngôn ngữ',
             'source_or_target_changed' => 'Nguồn/đích đã thay đổi; hãy xếp lại',
             'worker_busy' => 'Đang có tác vụ danh mục khác; thử lại',
+            'term_interrupted_review' => 'Lần dịch bị gián đoạn; kiểm tra bản Anh hiện có trước khi xếp lại',
+            'direct_interrupted' => 'Dịch trực tiếp chưa bắt đầu; có thể thử lại',
+            'term_checkpoint_failed' => 'Chưa lưu được tiến độ; kiểm tra bản Anh hiện có',
             'queue_full' => 'Hàng chờ đã đầy', 'provider_not_ready_or_changed' => 'Cấu hình API chưa sẵn sàng hoặc đã thay đổi',
         )[$code] ?? $code;
     }
@@ -98,7 +101,7 @@ final class TermAdmin {
         global $wpdb;
         $table = Schema::term_jobs_table();
         $jobs = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE taxonomy=%s ORDER BY id DESC LIMIT 50", $tax ), ARRAY_A );
-        $active = $wpdb->get_results( "SELECT source_id,taxonomy,status FROM {$table} WHERE status IN ('pending','running','mapping')", ARRAY_A );
+        $active = $wpdb->get_results( "SELECT source_id,taxonomy,status FROM {$table} WHERE status IN ('pending','direct_pending','running','mapping')", ARRAY_A );
         $paused = Queue::paused();
         $statuses = array();
         foreach ( (array) $active as $job ) {
@@ -271,8 +274,8 @@ final class TermAdmin {
         foreach ( $jobs as $job ) {
             $source = get_term( (int) $job['source_id'], $tax );
             $status = (string) $job['status'];
-            $label = array( 'pending'=>'Đang chờ','running'=>'Đang dịch','mapping'=>'Đang gắn danh mục','completed'=>'Đã dịch','failed'=>'Thất bại','cancelled'=>'Đã hủy' )[$status] ?? $status;
-            $style = 'mapping' === $status ? 'running' : sanitize_html_class( $status );
+            $label = array( 'pending'=>'Đang chờ','direct_pending'=>'Đang chuẩn bị dịch trực tiếp','running'=>'Đang dịch','mapping'=>'Đang gắn danh mục','completed'=>'Đã dịch','failed'=>'Thất bại','cancelled'=>'Đã hủy' )[$status] ?? $status;
+            $style = in_array( $status, array( 'mapping', 'direct_pending' ), true ) ? 'running' : sanitize_html_class( $status );
             echo '<tr data-term-job="' . (int) $job['id'] . '"><td>#' . (int) $job['id'] . '</td><td>' . esc_html( $source instanceof \WP_Term ? $source->name : '#' . $job['source_id'] ) . '</td><td>' . (int) $job['target_id'] . '</td><td><span class="trans-queue-badge is-' . esc_attr( $style ) . '">' . esc_html( $label ) . '</span></td><td>' . esc_html( $job['updated_at'] ) . '</td><td>';
             echo '<details><summary>' . esc_html( self::label( $job['code'] ?: 'Chi tiết' ) ) . '</summary><pre style="max-width:420px;white-space:pre-wrap">' . esc_html( $job['details'] ) . '</pre></details>';
             if ( 'pending' === $status ) {

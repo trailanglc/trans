@@ -37,7 +37,7 @@ final class Queue {
 	public const OPTION_SCHEDULE     = 'trans_queue_schedule_status';
 	public const CRON_HOOK           = 'trans_process_queue';
 	public const DEFAULT_MAX_WAIT    = 20;
-	public const LOCK_NAME           = 'trans_queue_enqueue';
+	public const LOCK_NAME           = 'trans_queue_enqueue'; // Prefix; actual lock is scoped to the site's jobs table.
 	public const READY_STALE_SECONDS = 300;
 
 	public const SOURCE_AJAX    = 'ajax';
@@ -213,7 +213,7 @@ final class Queue {
 				FROM {$table} j
 				LEFT JOIN {$batches} b ON b.id = j.batch_id
 				WHERE j.available_at <= %s
-				AND (j.status IN (%s, %s) OR (j.status = %s AND j.lease_until IS NOT NULL AND j.lease_until < %s))
+				AND (j.status IN (%s, %s) OR (j.status = %s AND (j.lease_until IS NULL OR j.lease_until < %s)))
 				AND (
 					j.batch_id IS NULL OR j.batch_id = 0
 					OR (
@@ -306,7 +306,7 @@ final class Queue {
 
 		$count = $wpdb->get_var(
 			$wpdb->prepare(
-				'SELECT COUNT(*) FROM ' . Schema::jobs_table() . ' WHERE status = %s AND lease_until IS NOT NULL AND lease_until < %s',
+				'SELECT COUNT(*) FROM ' . Schema::jobs_table() . ' WHERE status = %s AND (lease_until IS NULL OR lease_until < %s)',
 				Jobs::RUNNING,
 				Jobs::now()
 			)
@@ -539,8 +539,7 @@ final class Queue {
 	/**
 	 * Gợi ý WordPress kích cron sớm (không chạy worker trong request Admin).
 	 *
-	 * Local Docker thường đặt siteurl = localhost:8080 trong khi Apache trong
-	 * container lắng nghe :80 — spawn_cron mặc định fail. Rewrite tạm sang 127.0.0.1.
+	 * Môi trường có port mapping riêng cần cấu hình loopback rõ ràng; mặc định giữ URL WordPress.
 	 */
 	/**
 	 * @return bool true nếu spawn_cron nhận request (không bị khóa doing_cron bỏ qua).
@@ -583,28 +582,19 @@ final class Queue {
 	 * @return array<string, mixed>
 	 */
 	public static function filter_cron_request_loopback( array $cron_request ): array {
+		// Only a site operator may opt into rewriting a local HTTP cron endpoint.
+		$port = defined( 'TRANS_CRON_LOOPBACK_PORT' ) ? (int) TRANS_CRON_LOOPBACK_PORT : 0;
+		if ( $port < 1 || $port > 65535 ) { return $cron_request; }
 		$url = (string) ( $cron_request['url'] ?? '' );
-		if ( '' === $url ) {
-			return $cron_request;
-		}
 		$parts = wp_parse_url( $url );
-		if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+		if ( ! is_array( $parts ) || 'http' !== strtolower( $parts['scheme'] ?? '' )
+			|| ! in_array( strtolower( $parts['host'] ?? '' ), array( 'localhost', '127.0.0.1', '::1', '[::1]' ), true )
+			|| isset( $parts['user'] ) || isset( $parts['pass'] )
+			|| ! str_ends_with( $parts['path'] ?? '', '/wp-cron.php' ) ) {
 			return $cron_request;
 		}
-		$host = strtolower( (string) $parts['host'] );
-		if ( ! in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true ) ) {
-			return $cron_request;
-		}
-		$port = isset( $parts['port'] ) ? (int) $parts['port'] : 0;
-		if ( $port <= 0 || 80 === $port || 443 === $port ) {
-			return $cron_request;
-		}
-		$path  = (string) ( $parts['path'] ?? '/wp-cron.php' );
-		$query = isset( $parts['query'] ) && '' !== (string) $parts['query']
-			? '?' . (string) $parts['query']
-			: '';
-		$cron_request['url'] = 'http://127.0.0.1' . $path . $query;
-
+		$cron_request['url'] = 'http://127.0.0.1' . ( 80 === $port ? '' : ':' . $port ) . $parts['path']
+			. ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
 		return $cron_request;
 	}
 
@@ -648,6 +638,12 @@ final class Queue {
 		return self::activate_worker();
 	}
 
+	/** MariaDB advisory locks are shared across databases on one server. */
+	public static function lock_name(): string {
+		global $wpdb;
+		return self::LOCK_NAME . '_' . substr( hash( 'sha256', DB_NAME . ':' . $wpdb->prefix ), 0, 32 );
+	}
+
 	/**
 	 * @template T
 	 * @param callable(): T $callback
@@ -656,7 +652,8 @@ final class Queue {
 	public static function with_lock( callable $callback ) {
 		global $wpdb;
 
-		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::LOCK_NAME, 10 ) );
+		$lock = self::lock_name();
+		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, 10 ) );
 		if ( null === $got || '' === (string) $got ) {
 			$err = (string) $wpdb->last_error;
 			if ( '' !== $err ) {
@@ -683,7 +680,7 @@ final class Queue {
 		try {
 			return $callback();
 		} finally {
-			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::LOCK_NAME ) );
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
 		}
 	}
 

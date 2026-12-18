@@ -67,21 +67,35 @@ final class CaptionShortcode {
 	 * @param callable(string): string $translate
 	 */
 	public static function translate_open_attr( string $open_tag, callable $translate ): string {
-		if ( 1 !== preg_match( '/^\[((?:caption|wp_caption))\b(.*)$/is', $open_tag, $m ) ) {
+		$assignment = self::split_assignment( $open_tag );
+		if ( null === $assignment ) {
 			return $open_tag;
 		}
-		$tag  = $m[1];
-		$rest = $m[2];
-		if ( 1 !== preg_match( '/^(.*?)(\scaption\s*=\s*)(["\'])(.*?)(\3)(.*)$/is', $rest, $cm ) ) {
-			return $open_tag;
-		}
-		$inner = $cm[4];
-		if ( '' === trim( $inner ) ) {
-			return $open_tag;
-		}
-		$translated = $translate( $inner );
+		return $assignment['prefix'] . self::format_assignment( $translate( $assignment['text'] ) ) . $assignment['suffix'];
+	}
 
-		return '[' . $tag . $cm[1] . self::format_assignment( $translated ) . $cm[6];
+	/** Locate a real caption attribute without matching text inside other attributes. */
+	public static function split_assignment( string $open_tag ): ?array {
+		if ( 1 !== preg_match( '/^\[(?:caption|wp_caption)\b/i', $open_tag, $tag ) ) {
+			return null;
+		}
+		$pattern = <<<'REGEX'
+/\G\s+([^\s=\]>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+)))?/
+REGEX;
+		$offset = strlen( $tag[0] );
+		while ( 1 === preg_match( $pattern, $open_tag, $m, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL, $offset ) ) {
+			$start = $offset;
+			$offset += strlen( $m[0][0] );
+			if ( 'caption' !== strtolower( $m[1][0] ) ) {
+				continue;
+			}
+			$text = $m[2][0] ?? $m[3][0] ?? '';
+			if ( '' === trim( $text ) ) {
+				return null;
+			}
+			return array( 'prefix' => substr( $open_tag, 0, $start ), 'text' => $text, 'suffix' => substr( $open_tag, $offset ) );
+		}
+		return null;
 	}
 
 	private static function normalize_text( string $value ): string {

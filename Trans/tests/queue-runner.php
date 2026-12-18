@@ -271,7 +271,7 @@ $assert(
 	'ready_stale_due_detail'
 );
 
-// Docker localhost:published-port → rewrite spawn URL sang 127.0.0.1:80.
+// Local port mapping is only rewritten when explicitly configured.
 $cron_rewritten = \Trans\Queue::filter_cron_request_loopback(
 	array(
 		'url' => 'http://localhost:8080/wp-cron.php?doing_wp_cron=1.23',
@@ -280,7 +280,7 @@ $cron_rewritten = \Trans\Queue::filter_cron_request_loopback(
 	)
 );
 $assert(
-	'http://127.0.0.1/wp-cron.php?doing_wp_cron=1.23' === (string) ( $cron_rewritten['url'] ?? '' ),
+	( defined( 'TRANS_CRON_LOOPBACK_PORT' ) && (int) TRANS_CRON_LOOPBACK_PORT >= 1 && (int) TRANS_CRON_LOOPBACK_PORT <= 65535 ? 'http://127.0.0.1' . ( 80 === (int) TRANS_CRON_LOOPBACK_PORT ? '' : ':' . (int) TRANS_CRON_LOOPBACK_PORT ) . '/wp-cron.php?doing_wp_cron=1.23' : 'http://localhost:8080/wp-cron.php?doing_wp_cron=1.23' ) === (string) ( $cron_rewritten['url'] ?? '' ),
 	'cron_loopback_rewrite'
 );
 $cron_keep = \Trans\Queue::filter_cron_request_loopback(

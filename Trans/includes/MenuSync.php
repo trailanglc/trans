@@ -287,20 +287,13 @@ final class MenuSync {
 					&& ! in_array( $row['status'], array( EnNav::STATUS_EXTERNAL, EnNav::STATUS_MAILTO_TEL, EnNav::STATUS_ANCHOR, EnNav::STATUS_SWITCHER ), true ) ) {
 					$follow = EnNav::follow_redirects( $row['resolved_url'] );
 					$row['redirect'] = $follow;
-					if ( $follow['ok'] ) {
-						$final_path = (string) wp_parse_url( $follow['final_url'], PHP_URL_PATH );
-						$en_prefix  = '/' . SiteStatus::TARGET_SLUG;
-						$vi_home    = untrailingslashit( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) );
-						if ( '/' === $final_path || $final_path === $vi_home || $final_path === $vi_home . '/' ) {
-							if ( EnNav::STATUS_HOME !== $row['status'] ) {
-								$row['status']       = 'bad_redirect';
-								$row['status_label'] = __( 'Redirect sai', 'trans' );
-							}
-						} elseif ( is_string( $final_path ) && ! str_starts_with( $final_path, $en_prefix ) && EnNav::STATUS_HOME !== $row['status'] ) {
-							// Permalink EN thường có /en/; nếu final không có và không phải home → cảnh báo.
-							$row['status']       = 'bad_redirect';
-							$row['status_label'] = __( 'Redirect sai', 'trans' );
-						}
+					if ( ! $follow['ok'] ) {
+						$row['status'] = 'bad_redirect';
+						$row['status_label'] = __( 'Chưa xác nhận HTTP', 'trans' );
+					} elseif ( ! EnNav::same_route( $row['resolved_url'], $follow['final_url'] ) ) {
+						// Compare the expected Polylang route, not a hardcoded /en/ prefix.
+						$row['status'] = 'bad_redirect';
+						$row['status_label'] = __( 'Redirect sang URL khác', 'trans' );
 					}
 				}
 				$rows[] = $row;

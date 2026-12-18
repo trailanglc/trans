@@ -111,6 +111,14 @@ final class FlatsomeShortcodes {
 		$output      = '';
 		$in_caption  = false;
 		foreach ( self::tokenize( $input ) as $token ) {
+			if ( 'raw' === $token['kind'] ) {
+				$output .= $token['value'];
+				continue;
+			}
+			if ( 'attribute' === $token['kind'] ) {
+				$output .= self::format_text_attr( $translate( $token['value'] ), $token['quote'] );
+				continue;
+			}
 			if ( 'text' === $token['kind'] ) {
 				$text = ClassicHtml::translate_plain( $token['value'], $translate );
 				$output .= $in_caption ? CaptionShortcode::format_body( $text ) : $text;
@@ -135,6 +143,14 @@ final class FlatsomeShortcodes {
 		}
 
 		return $output;
+	}
+
+	public static function format_text_attr( string $value, string $quote ): string {
+		$value = str_replace( array( "\0", "\r", "\n", "\t" ), array( '', ' ', ' ', ' ' ), $value );
+		return strtr( $value, array(
+			'&' => '&amp;', '<' => '&lt;', '>' => '&gt;', '[' => '&#91;', ']' => '&#93;',
+			$quote => '"' === $quote ? '&quot;' : '&#39;',
+		) );
 	}
 
 	/**
@@ -243,6 +259,12 @@ final class FlatsomeShortcodes {
 
 		$open_tag = substr( $input, $open_start, $cursor - $open_start );
 		$lower    = strtolower( $tag );
+		if ( '' !== $quote || ! str_ends_with( $open_tag, ']' ) || '[' === $matches[1] ) {
+			if ( '[' === $matches[1] && isset( $input[ $cursor ] ) && ']' === $input[ $cursor ] ) {
+				$open_tag .= ']';
+			}
+			return array( 'tokens' => array( array( 'kind' => 'raw', 'value' => $open_tag ) ), 'length' => strlen( $open_tag ) );
+		}
 
 		if ( 'block' === $lower ) {
 			return array(
@@ -268,7 +290,7 @@ final class FlatsomeShortcodes {
 			return array(
 				'tokens' => array(
 					array(
-						'kind'  => 'opaque',
+						'kind'  => 'raw',
 						'value' => $full['value'],
 					),
 				),
@@ -300,7 +322,7 @@ final class FlatsomeShortcodes {
 			$tokens[] = $token;
 		}
 		$tokens[] = array(
-			'kind'  => 'opaque',
+			'kind'  => in_array( $lower, array( 'caption', 'wp_caption' ), true ) ? 'opaque' : 'raw',
 			'value' => $close['close_tag'],
 		);
 
@@ -317,11 +339,11 @@ final class FlatsomeShortcodes {
 		$lower = strtolower( $tag );
 		$attrs = self::TEXT_ATTRS[ $lower ] ?? array();
 		if ( array() === $attrs ) {
-			$suffix = $self_close ? ' /]' : ']';
+			$suffix = $self_close ? '/]' : ']';
 
 			return array(
 				array(
-					'kind'  => 'opaque',
+					'kind'  => in_array( $lower, array( 'caption', 'wp_caption' ), true ) ? 'opaque' : 'raw',
 					'value' => '[' . $tag . $attrs_raw . $suffix,
 				),
 			);
@@ -337,27 +359,29 @@ final class FlatsomeShortcodes {
 			}
 			if ( '' !== $buffer ) {
 				$tokens[] = array(
-					'kind'  => 'opaque',
+					'kind'  => 'raw',
 					'value' => $buffer,
 				);
 				$buffer = '';
 			}
 			$tokens[] = array(
-				'kind'  => 'opaque',
+				'kind'  => 'raw',
 				'value' => $part['prefix'],
 			);
 			$tokens[] = array(
-				'kind'  => 'text',
-				'value' => $part['text'],
+				'kind'  => 'attribute',
+				'value' => html_entity_decode( $part['text'], ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
+				'context' => 'shortcode_attr:' . $lower . '.' . strtolower( $part['key'] ),
+				'quote' => $part['suffix'],
 			);
 			$tokens[] = array(
-				'kind'  => 'opaque',
+				'kind'  => 'raw',
 				'value' => $part['suffix'],
 			);
 		}
-		$buffer .= $self_close ? ' /]' : ']';
+		$buffer .= $self_close ? '/]' : ']';
 		$tokens[] = array(
-			'kind'  => 'opaque',
+			'kind'  => 'raw',
 			'value' => $buffer,
 		);
 
@@ -374,17 +398,22 @@ final class FlatsomeShortcodes {
 		$offset = 0;
 		$raw    = '';
 		while ( $offset < $length ) {
-			if ( 1 !== preg_match( '/\G(\s*)([a-zA-Z_][\w-]*)\s*=\s*(["\'])/', $attrs_raw, $matches, 0, $offset ) ) {
+			// Read complete attributes (including unquoted or boolean attributes) before looking at the next key.
+			$pattern = <<<'REGEX'
+/\G\s+([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+)))?/
+REGEX;
+			if ( 1 !== preg_match( $pattern, $attrs_raw, $matches, PREG_UNMATCHED_AS_NULL | PREG_OFFSET_CAPTURE, $offset ) ) {
 				$raw .= substr( $attrs_raw, $offset );
 				break;
 			}
-			$key      = $matches[2];
-			$quote    = $matches[3];
-			$start    = $offset + strlen( $matches[0] );
-			$end      = self::find_quote_end( $attrs_raw, $start, $quote );
-			$value    = substr( $attrs_raw, $start, $end - $start );
-			$consumed = $end + 1 - $offset;
-			if ( in_array( strtolower( $key ), $text_keys, true ) && '' !== trim( $value ) ) {
+			$key = $matches[1][0];
+			$consumed = strlen( $matches[0][0] );
+			$quoted = null !== $matches[2][0] || null !== $matches[3][0];
+			$quote = null !== $matches[2][0] ? '"' : "'";
+			$value = $matches[2][0] ?? $matches[3][0] ?? '';
+			$prefix = $quoted ? substr( $attrs_raw, $offset, ($matches[2][0] !== null ? $matches[2][1] : $matches[3][1]) - $offset ) : '';
+
+			if ( $quoted && in_array( strtolower( $key ), $text_keys, true ) && '' !== trim( $value ) ) {
 				if ( '' !== $raw ) {
 					$parts[] = array(
 						'type'  => 'raw',
@@ -394,7 +423,8 @@ final class FlatsomeShortcodes {
 				}
 				$parts[] = array(
 					'type'   => 'text',
-					'prefix' => $matches[1] . $key . '=' . $quote,
+					'prefix' => $prefix,
+					'key'    => $key,
 					'text'   => $value,
 					'suffix' => $quote,
 				);
@@ -413,17 +443,6 @@ final class FlatsomeShortcodes {
 		return $parts;
 	}
 
-	private static function find_quote_end( string $input, int $start, string $quote ): int {
-		$length = strlen( $input );
-		for ( $index = $start; $index < $length; $index++ ) {
-			if ( $input[ $index ] === $quote && ( 0 === $index || '\\' !== $input[ $index - 1 ] ) ) {
-				return $index;
-			}
-		}
-
-		return $length;
-	}
-
 	/**
 	 * @return array{content_end: int, close_tag: string, close_end: int}|null
 	 */
@@ -435,11 +454,26 @@ final class FlatsomeShortcodes {
 		$close = '/^\[\/' . preg_quote( $tag, '/' ) . '\s*\]/i';
 
 		while ( $cursor < $length ) {
+			if ( '<' === $input[ $cursor ] ) {
+				$markup = self::read_markup( $input, $cursor );
+				if ( null !== $markup ) {
+					$cursor += strlen( $markup );
+					continue;
+				}
+			}
 			if ( '[' !== $input[ $cursor ] ) {
 				++$cursor;
 				continue;
 			}
 			$slice = substr( $input, $cursor );
+			// Escaped shortcode notation is literal, not a nesting boundary.
+			if ( str_starts_with( $slice, '[[' ) ) {
+				$end = strpos( $slice, ']]' );
+				if ( false !== $end ) {
+					$cursor += $end + 2;
+					continue;
+				}
+			}
 			if ( 1 === preg_match( $close, $slice, $matches ) ) {
 				--$depth;
 				if ( 0 === $depth ) {
@@ -452,11 +486,12 @@ final class FlatsomeShortcodes {
 				$cursor += strlen( $matches[0] );
 				continue;
 			}
-			if ( 1 === preg_match( $open, $slice, $matches ) ) {
-				++$depth;
-				// Bỏ qua phần còn lại của thẻ mở tới ].
-				$gt = strpos( $slice, ']' );
-				$cursor += false === $gt ? strlen( $matches[0] ) : $gt + 1;
+			// Skip complete opening tags, respecting quoted attributes and explicit self-closes.
+			if ( 1 === preg_match( '/^\[[A-Za-z][\w-]*(?=[\s\/\]])(?:[^"\'\]]|"[^"]*"|\'[^\']*\')*\]/s', $slice, $opening ) ) {
+				if ( 1 === preg_match( $open, $slice ) && ! str_ends_with( $opening[0], '/]' ) ) {
+					++$depth;
+				}
+				$cursor += strlen( $opening[0] );
 				continue;
 			}
 			++$cursor;
@@ -479,7 +514,7 @@ final class FlatsomeShortcodes {
 		}
 		$close = self::find_close( $input, $after_open, $tag );
 		if ( null === $close ) {
-			$value = substr( $input, $open_start );
+			$value = substr( $input, $open_start, $after_open - $open_start );
 
 			return array(
 				'value'  => $value,
@@ -501,14 +536,11 @@ final class FlatsomeShortcodes {
 
 			return false === $end ? substr( $input, $offset ) : substr( $input, $offset, $end + 3 - $offset );
 		}
-		if ( 1 === preg_match( '/^<(script|style)\b/i', substr( $input, $offset ), $matches ) ) {
-			$end = stripos( $input, '</' . $matches[1], $offset + strlen( $matches[0] ) );
-			if ( false === $end ) {
+		if ( 1 === preg_match( '/^<(script|style|pre|code|textarea|template|xmp)\b/i', substr( $input, $offset ), $matches ) ) {
+			if ( 1 !== preg_match( '~</' . preg_quote( $matches[1], '~' ) . '\s*>~i', $input, $end, PREG_OFFSET_CAPTURE, $offset + strlen( $matches[0] ) ) ) {
 				return substr( $input, $offset );
 			}
-			$gt = strpos( $input, '>', $end );
-
-			return substr( $input, $offset, ( false === $gt ? $length : $gt + 1 ) - $offset );
+			return substr( $input, $offset, $end[0][1] + strlen( $end[0][0] ) - $offset );
 		}
 		$index = $offset + 1;
 		$quote = '';

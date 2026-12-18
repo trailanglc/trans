@@ -507,13 +507,31 @@ if ( function_exists( 'PLL' ) ) {
 	$vi_lang = $pll->model->get_language( 'vi' );
 	$assert( false !== $en_lang && false !== $vi_lang, 'chrome_pll_langs' );
 
-	$pll->curlang = $en_lang;
+	// Flatsome parent declares theme_mods_flatsome in wpml-config.xml.
+	// Emulate the full Polylang language switch, including its string catalog;
+	// changing only curlang leaves the previous language's option cache active.
+	$prev_strings = $GLOBALS['l10n']['pll_string'] ?? null;
+	$switch_lang = static function ( $lang ) use ( $pll ): void {
+		$pll->curlang = $lang;
+		$pll->load_strings_translations( $lang->slug );
+	};
+	$set_vi_link = static function ( string $url ) use ( $switch_lang, $vi_lang, $en_lang, $assert ): void {
+		$switch_lang( $vi_lang );
+		set_theme_mod( 'header_button_1_link', $url );
+		$switch_lang( $vi_lang ); // Reload translations after option change.
+		$actual = (string) get_theme_mod( 'header_button_1_link' );
+		if ( $url !== $actual ) { echo 'cta_fixture_vi_expected=' . $url . ' actual=' . $actual . PHP_EOL; }
+		$assert( $url === $actual, 'cta_fixture_vi_link_saved' );
+		$switch_lang( $en_lang );
+	};
+
+	$switch_lang( $en_lang );
 	$assert( 'Sign Up + 58K' === (string) get_theme_mod( 'header_button_1' ), 'cta1_en_label' );
 	$assert( 'Log In' === (string) get_theme_mod( 'header_button_2' ), 'cta2_en_label' );
 	$toc_en = apply_filters( 'ez_toc_get_option_heading_text', 'MỤC LỤC', 'heading_text', 'Table of Contents' );
 	$assert( 'Table of Contents %PAGE_TITLE%' === $toc_en, 'toc_en_label_keeps_placeholder' );
 
-	$pll->curlang = $vi_lang;
+	$switch_lang( $vi_lang );
 	$assert( $vi_btn === (string) get_theme_mod( 'header_button_1' ), 'cta1_vi_unchanged' );
 	$assert( 'ĐĂNG NHẬP TEST' === (string) get_theme_mod( 'header_button_2' ), 'cta2_vi_unchanged' );
 	$toc_vi = apply_filters( 'ez_toc_get_option_heading_text', 'MỤC LỤC', 'heading_text', 'Table of Contents' );
@@ -521,8 +539,7 @@ if ( function_exists( 'PLL' ) ) {
 
 	// Link nội bộ CTA → EnNav; ngoài giữ nguyên.
 	$home_vi_link = (string) get_permalink( $page_home_vi );
-	set_theme_mod( 'header_button_1_link', $home_vi_link );
-	$pll->curlang = $en_lang;
+	$set_vi_link( $home_vi_link );
 	$cta_link     = (string) get_theme_mod( 'header_button_1_link' );
 	$assert( $cta_link === (string) get_permalink( $page_home_en ) || str_contains( $cta_link, (string) get_post_field( 'post_name', $page_home_en ) ), 'cta_internal_link_en' );
 	$status_ok = \Trans\ThemeChromeLabels::cta_status( 1 );
@@ -532,14 +549,18 @@ if ( function_exists( 'PLL' ) ) {
 	$mels = get_theme_mod( 'header_mobile_elements_bottom' );
 	$assert( is_array( $mels ) && in_array( 'button-1', $mels, true ), 'cta_mobile_keeps_button' );
 
-	set_theme_mod( 'header_button_1_link', 'https://example.com/out?x=1' );
-	$assert( 'https://example.com/out?x=1' === (string) get_theme_mod( 'header_button_1_link' ), 'cta_external_link_kept' );
+	$switch_lang( $vi_lang );
+	$assert( $home_vi_link === (string) get_theme_mod( 'header_button_1_link' ), 'cta_vi_home_link_unchanged_after_en_render' );
+	$set_vi_link( 'https://example.com/out?x=1' );
+	$external_status = \Trans\ThemeChromeLabels::cta_status( 1 );
+	$assert( $external_status['external'] && 'https://example.com/out?x=1' === $external_status['vi_url'] && 'https://example.com/out?x=1' === (string) get_theme_mod( 'header_button_1_link' ), 'cta_external_link_kept' );
 
 	// Thiếu bản Anh → ẩn CTA.
+	$switch_lang( $vi_lang );
 	$only_vi_url = (string) get_permalink( $page_only_vi );
-	set_theme_mod( 'header_button_1_link', $only_vi_url );
+	$set_vi_link( $only_vi_url );
 	$st_miss = \Trans\ThemeChromeLabels::cta_status( 1 );
-	$assert( empty( $st_miss['show'] ), 'cta_hide_missing_en' );
+	$assert( $only_vi_url === $st_miss['vi_url'] && empty( $st_miss['show'] ) && '' === (string) get_theme_mod( 'header_button_1_link' ), 'cta_hide_missing_en' );
 	$els_hide = get_theme_mod( 'header_elements_left' );
 	$assert( is_array( $els_hide ) && ! in_array( 'button-1', $els_hide, true ), 'cta_desktop_hides_button' );
 	$mels_hide = get_theme_mod( 'header_mobile_elements_bottom' );
@@ -566,7 +587,6 @@ if ( function_exists( 'PLL' ) ) {
 			)
 		);
 	}
-	set_theme_mod( 'header_button_1_link', $only_vi_url );
 	$st_draft = \Trans\ThemeChromeLabels::cta_status( 1 );
 	$assert( empty( $st_draft['show'] ) && \Trans\EnNav::STATUS_DRAFT === ( $st_draft['status'] ?? '' ), 'cta_hide_draft_en' );
 	wp_update_post( array( 'ID' => $page_draft_en, 'post_status' => 'publish' ) );
@@ -580,12 +600,14 @@ if ( function_exists( 'PLL' ) ) {
 	$assert( ! empty( $st_re['show'] ), 'cta_show_after_republish' );
 
 	// VI không đổi nhãn/URL khi lang=vi.
-	$pll->curlang = $vi_lang;
-	set_theme_mod( 'header_button_1_link', $home_vi_link );
-	$assert( $home_vi_link === (string) get_theme_mod( 'header_button_1_link' ), 'cta_vi_link_unchanged' );
+	$switch_lang( $vi_lang );
+	$actual_vi_link = (string) get_theme_mod( 'header_button_1_link' );
+	if ( $only_vi_url !== $actual_vi_link ) { echo 'cta_vi_expected=' . $only_vi_url . ' actual=' . $actual_vi_link . PHP_EOL; }
+	$assert( $only_vi_url === $actual_vi_link, 'cta_vi_link_unchanged' );
 	$assert( $vi_btn === (string) get_theme_mod( 'header_button_1' ), 'cta_vi_label_still' );
 
 	$pll->curlang = $prev_l;
+	if ( null === $prev_strings ) { unset( $GLOBALS['l10n']['pll_string'] ); } else { $GLOBALS['l10n']['pll_string'] = $prev_strings; }
 }
 
 // Caption shortcode trong chrome runner (Fake + apostrophe).

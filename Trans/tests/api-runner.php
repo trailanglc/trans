@@ -11,6 +11,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/_fixture-baseline.php';
+$GLOBALS['trans_api_baseline'] = trans_test_site_baseline();
+
 $GLOBALS['trans_api_failures'] = 0;
 $GLOBALS['trans_api_calls']    = array();
 $GLOBALS['trans_api_posts']    = array();
@@ -60,7 +63,7 @@ function trans_api_cleanup(): void {
 		}
 	}
 	foreach ( array_unique( array_map( 'intval', $ids ) ) as $post_id ) {
-		if ( in_array( $post_id, array( 334, 578, 579 ), true ) ) {
+		if ( isset( $GLOBALS['trans_api_baseline']['posts'][$post_id] ) ) {
 			continue;
 		}
 		\Trans\Jobs::delete_for_source( $post_id );
@@ -453,43 +456,75 @@ trans_api_assert( function_exists( 'use_block_editor_for_post' ) && false === us
 $again = \Trans\Enqueue::attempt( $source, 1 );
 trans_api_assert( 'linked' === $again['code'] && $again['target_post_id'] === $draft, 'bấm lại trả cùng bản nháp' );
 
-$draft_url  = (string) get_permalink( $draft );
-$draft_parts = wp_parse_url( $draft_url );
-$draft_path  = (string) ( $draft_parts['path'] ?? '/' );
-if ( isset( $draft_parts['query'] ) && is_string( $draft_parts['query'] ) && '' !== $draft_parts['query'] ) {
-	$draft_path .= '?' . $draft_parts['query'];
+/** Fetch actual frontend HTML without an authenticated cookie or external redirects. */
+function trans_api_guest_get( string $url ): array {
+	$home = (string) home_url( '/' );
+	$origin = static function ( string $value ): string {
+		$parts = wp_parse_url( $value );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) { return ''; }
+		$scheme = strtolower( $parts['scheme'] );
+		return $scheme . '://' . strtolower( $parts['host'] ) . ':' . ( $parts['port'] ?? ( 'https' === $scheme ? 443 : 80 ) );
+	};
+	$site_origin = $origin( $home );
+	for ( $hop = 0; $hop < 5; $hop++ ) {
+		if ( '' === $site_origin || $origin( $url ) !== $site_origin ) {
+			return array( 'status' => 0, 'body' => '', 'url' => $url, 'error' => 'unexpected redirect origin' );
+		}
+		// Legacy local Docker site: map only its known published host to the
+		// internal service. The isolated Phase 6 site resolves its own hostname.
+		$request_url = $url;
+		$headers = array( 'Cache-Control' => 'no-cache' );
+		if ( 'http://localhost:8080' === $site_origin ) {
+			$request_url = preg_replace( '#^http://localhost:8080(?=/|$)#', 'http://wordpress', $url );
+			$headers['Host'] = 'localhost:8080';
+		}
+		$response = wp_remote_get( $request_url, array( 'timeout' => 20, 'redirection' => 0, 'cookies' => array(), 'headers' => $headers ) );
+		if ( is_wp_error( $response ) ) {
+			return array( 'status' => 0, 'body' => '', 'url' => $url, 'error' => $response->get_error_message() );
+		}
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		if ( $status < 300 || $status >= 400 ) {
+			return array( 'status' => $status, 'body' => (string) wp_remote_retrieve_body( $response ), 'url' => $url, 'error' => '' );
+		}
+		$location = wp_remote_retrieve_header( $response, 'location' );
+		if ( ! is_string( $location ) || '' === $location ) { break; }
+		$url = WP_Http::make_absolute_url( $location, $url );
+		if ( 'http://localhost:8080' === $site_origin ) { $url = preg_replace( '#^http://wordpress(?=/|$)#', 'http://localhost:8080', $url ); }
+	}
+	return array( 'status' => 0, 'body' => '', 'url' => $url, 'error' => 'redirect did not reach a final response' );
 }
-$logged_target = 'http://wordpress' . $draft_path;
-$logged_out    = null;
-for ( $hop = 0; $hop < 4; $hop++ ) {
-	$logged_out = wp_remote_get(
-		$logged_target,
-		array(
-			'timeout'     => 15,
-			'redirection' => 0,
-			'cookies'     => array(),
-			'headers'     => array( 'Host' => 'localhost:8080' ),
-		)
-	);
-	if ( is_wp_error( $logged_out ) ) {
-		break;
-	}
-	$hop_status = (int) wp_remote_retrieve_response_code( $logged_out );
-	if ( $hop_status < 300 || $hop_status >= 400 ) {
-		break;
-	}
-	$location = wp_remote_retrieve_header( $logged_out, 'location' );
-	if ( ! is_string( $location ) || '' === $location ) {
-		break;
-	}
-	$logged_target = str_replace( 'http://localhost:8080', 'http://wordpress', $location );
+
+// Positive control uses a separate public English fixture, leaving both the
+// original source and translated target as drafts. A missing or broken EN
+// frontend must not count as successful draft protection.
+$public_marker = 'TRANS_API_FIXTURE_PUBLIC_' . wp_generate_password( 12, false, false );
+$public_id = wp_insert_post( array(
+	'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'TRANS_API_FIXTURE guest control',
+	'post_content' => '<p>' . $public_marker . '</p>', 'post_author' => 1,
+), true );
+trans_api_assert( ! is_wp_error( $public_id ) && (int) $public_id > 0, 'tạo bài EN công khai làm đối chứng HTTP' );
+if ( ! is_wp_error( $public_id ) && (int) $public_id > 0 ) {
+	$public_id = (int) $public_id;
+	$GLOBALS['trans_api_posts'][] = $public_id;
+	pll_set_post_language( $public_id, 'en' );
+	$public_guest = trans_api_guest_get( add_query_arg( 'p', $public_id, pll_home_url( 'en' ) ) );
+	echo 'public_guest_status=' . $public_guest['status'] . PHP_EOL;
+	echo 'public_guest_final=' . $public_guest['url'] . PHP_EOL;
+	if ( '' !== $public_guest['error'] ) { echo 'public_guest_error=' . $public_guest['error'] . PHP_EOL; }
+	trans_api_assert( 200 === $public_guest['status'] && str_contains( $public_guest['body'], $public_marker ), 'khách đọc được bài EN xuất bản qua HTTP thật' );
+	wp_delete_post( $public_id, true );
 }
-$logged_status = is_wp_error( $logged_out ) ? 0 : (int) wp_remote_retrieve_response_code( $logged_out );
-$logged_body   = is_wp_error( $logged_out ) ? '' : (string) wp_remote_retrieve_body( $logged_out );
-echo 'draft_logged_out_status=' . $logged_status . "\n";
-echo 'draft_logged_out_final=' . $logged_target . "\n";
-$logged_home = rtrim( $logged_target, '/' );
-trans_api_assert( ! is_wp_error( $logged_out ) && ! str_contains( $logged_body, 'EN Xin chào' ) && ( 404 === $logged_status || 'http://wordpress' === $logged_home ), 'URL nháp khi đăng xuất không lộ nội dung bản dịch' );
+
+$draft_url = (string) get_permalink( $draft );
+$logged_out = trans_api_guest_get( $draft_url );
+echo 'draft_logged_out_status=' . $logged_out['status'] . PHP_EOL;
+echo 'draft_logged_out_final=' . $logged_out['url'] . PHP_EOL;
+if ( '' !== $logged_out['error'] ) { echo 'draft_logged_out_error=' . $logged_out['error'] . PHP_EOL; }
+$homes = array( untrailingslashit( home_url( '/' ) ) );
+if ( function_exists( 'pll_home_url' ) ) { $homes[] = untrailingslashit( pll_home_url( 'en' ) ); }
+$hidden = in_array( $logged_out['status'], array( 401, 403, 404 ), true )
+	|| ( 200 === $logged_out['status'] && $draft_url !== $logged_out['url'] && in_array( untrailingslashit( $logged_out['url'] ), $homes, true ) );
+trans_api_assert( '' === $logged_out['error'] && $hidden && ! str_contains( $logged_out['body'], 'EN Xin chào' ), 'URL nháp khi đăng xuất không lộ nội dung bản dịch' );
 
 function trans_api_fail_case( string $name, string $code, callable $responder, string $content = '' ): void {
 	global $wpdb;
@@ -542,9 +577,18 @@ function trans_api_fail_case( string $name, string $code, callable $responder, s
 		is_array( $done )
 		&& $code === (string) ( $done['code'] ?? '' )
 		&& is_array( $job )
-		&& \Trans\Jobs::FAILED === $job['status'],
+		&& ( 'rate_limit' === $code ? \Trans\Jobs::RETRY : \Trans\Jobs::FAILED ) === $job['status'],
 		$name
 	);
+	if ( 'rate_limit' === $code ) {
+		trans_api_assert( 1 === (int) $job['auto_retries'] && $job['available_at'] > \Trans\Jobs::now(), '429 chờ backoff, không chạy ngay' );
+		for ( $i = 0; $i < \Trans\Jobs::MAX_AUTO_RETRIES; ++$i ) {
+			$wpdb->update( \Trans\Schema::jobs_table(), array( 'available_at' => '2000-01-01 00:00:00' ), array( 'id' => $job_id ) );
+			\Trans\Worker::run_job( $job_id );
+		}
+		$job = \Trans\Jobs::job( $job_id );
+		trans_api_assert( \Trans\Jobs::FAILED === $job['status'] && (int) $job['auto_retries'] === \Trans\Jobs::MAX_AUTO_RETRIES, '429 dừng sau khi hết giới hạn retry' );
+	}
 	trans_api_assert( 0 === (int) pll_get_post( $source, 'en' ), $name . ' không tạo nháp' );
 	trans_api_assert( $before === (string) get_post( (int) $GLOBALS['trans_api_posts'][1] )->post_content, $name . ' giữ dữ liệu đích hiện có' );
 	trans_api_assert( ! str_contains( (string) ( $job['error_message'] ?? '' ), 'trans-test-key' ), $name . ' không đưa key vào lỗi' );
@@ -574,7 +618,7 @@ trans_api_fail_case(
 		return trans_api_chat( 429, array( 'error' => array( 'message' => 'slow down' ) ), array( 'retry-after' => '1' ) );
 	}
 );
-trans_api_assert( 3 === $GLOBALS['trans_api_rate'], '429 retry hữu hạn' );
+trans_api_assert( 3 * ( 1 + \Trans\Jobs::MAX_AUTO_RETRIES ) === $GLOBALS['trans_api_rate'], '429 HTTP và job retry hữu hạn' );
 trans_api_fail_case(
 	'timeout',
 	'timeout',
@@ -1153,24 +1197,7 @@ update_option( \Trans\Settings::OPTION, $catalog_settings, false );
 delete_transient( 'trans_models_1' );
 delete_transient( 'trans_models_' . (int) $admin_two );
 
-$kept_pair  = get_post( 578 );
-$kept_draft = get_post( 579 );
-$kept_real  = get_post( 334 );
-// Staging có thể tái dùng ID 578/579 cho object khác (vd. nav_menu_item) — chỉ assert khi đúng cặp fixture Fake.
-$is_fake_pair = $kept_pair instanceof WP_Post
-	&& $kept_draft instanceof WP_Post
-	&& in_array( (string) $kept_pair->post_type, array( 'post', 'page' ), true )
-	&& in_array( (string) $kept_draft->post_type, array( 'post', 'page' ), true )
-	&& function_exists( 'pll_get_post_language' )
-	&& 'vi' === (string) pll_get_post_language( 578, 'slug' )
-	&& 'en' === (string) pll_get_post_language( 579, 'slug' );
-if ( $is_fake_pair ) {
-	trans_api_assert( true, 'giữ fixture giả lập 578 và 579' );
-} else {
-	echo 'ok bỏ qua fixture 578/579 (không phải cặp Fake Trans trên staging)' . PHP_EOL;
-}
-trans_api_assert( $kept_real instanceof WP_Post && 'publish' === $kept_real->post_status && 8576 === strlen( (string) $kept_real->post_content ), 'giữ bài 334' );
-trans_api_assert( 97 === (int) get_option( 'page_on_front' ) && 'vi' === pll_default_language( 'slug' ), 'giữ trang chủ và ngôn ngữ mặc định' );
+trans_test_assert_baseline( $GLOBALS['trans_api_baseline'], 'trans_api_assert' );
 
 if ( $subscriber > 1 ) {
 	wp_delete_user( (int) $subscriber );

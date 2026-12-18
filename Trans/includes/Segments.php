@@ -51,6 +51,8 @@ final class Segments {
 				$restored = CaptionShortcode::format_body( $restored );
 			} elseif ( 'img_alt' === $context ) {
 				$restored = ImageAlt::escape_attr( $restored, '"' );
+			} elseif ( str_starts_with( $context, 'shortcode_attr:' ) ) {
+				$restored = FlatsomeShortcodes::format_text_attr( $restored, $segment['quote'] );
 			}
 			$plan['segments'][ $index ]['replacement'] = $restored;
 		}
@@ -105,23 +107,19 @@ final class Segments {
 		if ( preg_match_all( '/\[\[t\d+\]\]/', $text, $matches ) ) {
 			$found = $matches[0];
 		}
-		$wanted = $expected;
-		$actual = $found;
-		sort( $wanted );
-		sort( $actual );
-		if ( $wanted !== $actual ) {
+		if ( $expected !== $found || str_contains( str_replace( $found, '', $text ), '[[t' ) ) {
 			return null;
 		}
 
-		$restored = $text;
-		foreach ( $placeholders as $index => $original ) {
-			$restored = str_replace( '[[t' . $index . ']]', $original, $restored );
-		}
-		if ( str_contains( $restored, '[[t' ) ) {
-			return null;
-		}
+		return self::expand( $text, $placeholders );
+	}
 
-		return $restored;
+	private static function expand( string $text, array $holders ): string {
+		return preg_replace_callback(
+			'/\[\[t(\d+)\]\]/',
+			static fn( array $m ): string => $holders[ (int) $m[1] ] ?? $m[0],
+			$text
+		) ?? $text;
 	}
 
 	/**
@@ -153,10 +151,7 @@ final class Segments {
 				return;
 			}
 			if ( '' === trim( preg_replace( '/\[\[t\d+\]\]/', '', $buffer ) ?? '' ) ) {
-				$plain = $buffer;
-				foreach ( $holders as $index => $original ) {
-					$plain = str_replace( '[[t' . $index . ']]', $original, $plain );
-				}
+				$plain = self::expand( $buffer, $holders );
 				$parts[] = array(
 					'type'  => 'raw',
 					'value' => $plain,
@@ -180,7 +175,7 @@ final class Segments {
 				if ( '' === trim( preg_replace( '/\[\[t\d+\]\]/', '', $piece['text'] ) ?? '' ) ) {
 					$parts[] = array(
 						'type'  => 'raw',
-						'value' => $piece['gap'] . $piece['text'],
+						'value' => $piece['gap'] . self::expand( $piece['text'], $holders ),
 					);
 					continue;
 				}
@@ -240,9 +235,38 @@ final class Segments {
 		};
 
 		foreach ( self::tokens( $input ) as $token ) {
+			if ( 'raw' === $token['kind'] ) {
+				$flush_segment();
+				$raw .= $token['value'];
+				continue;
+			}
+			if ( 'attribute' === $token['kind'] ) {
+				$flush_segment();
+				$flush_raw();
+				$id = $field . '-' . $sequence++;
+				$segments[] = array(
+					'id' => $id,
+					'text' => $token['value'],
+					'placeholders' => array(),
+					'role' => 'body',
+					'context' => $token['context'],
+					'quote' => $token['quote'],
+				);
+				$parts[] = array( 'type' => 'segment', 'value' => $id );
+				continue;
+			}
 			if ( 'text' === $token['kind'] ) {
 				$flush_raw();
-				$buffer .= $token['value'];
+				// URLs and email addresses are data, not text to translate.
+				$buffer .= preg_replace_callback(
+					'~https?://[^\s<>"\']+|[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}~i',
+					static function ( array $match ) use ( &$holders ): string {
+						$value = rtrim( $match[0], '.,!?;:)' );
+						$holders[] = $value;
+						return '[[t' . ( count( $holders ) - 1 ) . ']]' . substr( $match[0], strlen( $value ) );
+					},
+					$token['value']
+				) ?? $token['value'];
 				continue;
 			}
 			$value = $token['value'];
@@ -254,27 +278,20 @@ final class Segments {
 					$raw  .= $value;
 				} elseif ( 1 === preg_match( '/^\[(?:caption|wp_caption)\b/i', $value ) ) {
 					$block = 'caption';
-					if ( 1 === preg_match( '/^(.*?)(\scaption\s*=\s*)(["\'])(.*?)(\3)(.*)$/is', $value, $cm ) ) {
-						// Bỏ caption= khỏi raw — apply sẽ ghi lại qua CaptionShortcode::format_assignment.
-						$raw .= $cm[1];
+					$assignment = CaptionShortcode::split_assignment( $value );
+					if ( null !== $assignment ) {
+						$raw .= $assignment['prefix'];
 						$flush_raw();
-						$attr = $cm[4];
-						if ( '' !== trim( $attr ) ) {
-							$id         = $field . '-' . $sequence;
-							$segments[] = array(
-								'id'           => $id,
-								'text'         => $attr,
-								'placeholders' => array(),
-								'role'         => 'body',
-								'context'      => 'caption_attr',
-							);
-							$parts[] = array(
-								'type'  => 'segment',
-								'value' => $id,
-							);
-							++$sequence;
-						}
-						$raw .= $cm[6];
+						$id = $field . '-' . $sequence++;
+						$segments[] = array(
+							'id' => $id,
+							'text' => $assignment['text'],
+							'placeholders' => array(),
+							'role' => 'body',
+							'context' => 'caption_attr',
+						);
+						$parts[] = array( 'type' => 'segment', 'value' => $id );
+						$raw .= $assignment['suffix'];
 					} else {
 						$raw .= $value;
 					}
@@ -505,14 +522,11 @@ final class Segments {
 
 			return false === $end ? substr( $input, $offset ) : substr( $input, $offset, $end + 3 - $offset );
 		}
-		if ( 1 === preg_match( '/^<(script|style)\b/i', substr( $input, $offset ), $matches ) ) {
-			$end = stripos( $input, '</' . $matches[1], $offset + strlen( $matches[0] ) );
-			if ( false === $end ) {
+		if ( 1 === preg_match( '/^<(script|style|pre|code|textarea|template|xmp)\b/i', substr( $input, $offset ), $matches ) ) {
+			if ( 1 !== preg_match( '~</' . preg_quote( $matches[1], '~' ) . '\s*>~i', $input, $end, PREG_OFFSET_CAPTURE, $offset + strlen( $matches[0] ) ) ) {
 				return substr( $input, $offset );
 			}
-			$gt = strpos( $input, '>', $end );
-
-			return substr( $input, $offset, ( false === $gt ? $length : $gt + 1 ) - $offset );
+			return substr( $input, $offset, $end[0][1] + strlen( $end[0][0] ) - $offset );
 		}
 		$index = $offset + 1;
 		$quote = '';
@@ -552,7 +566,7 @@ final class Segments {
 	}
 
 	private static function is_boundary( string $value ): bool {
-		if ( str_starts_with( $value, '<!--' ) || 1 === preg_match( '/^<(script|style)\b/i', $value ) ) {
+		if ( str_starts_with( $value, '<!--' ) || 1 === preg_match( '/^<(script|style|pre|code|textarea|template|xmp)\b/i', $value ) ) {
 			return true;
 		}
 		if ( 1 === preg_match( '/^\[\/?(?:caption|wp_caption)(?:\b|\])/i', $value ) ) {

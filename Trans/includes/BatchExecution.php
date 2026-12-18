@@ -20,6 +20,17 @@ final class BatchExecution {
 	/** @var array{job_id: int, batch_id: int, user_id: int}|null */
 	private static ?array $current = null;
 
+	/** Leave the parent's context on the dispatch stack while a nested job runs. */
+	public static function suspend(): ?array {
+		$parent = self::$current;
+		self::$current = null;
+		return $parent;
+	}
+
+	public static function restore( ?array $parent ): void {
+		self::$current = $parent;
+	}
+
 	/**
 	 * @param array<string, mixed> $job
 	 * @return array{ok: bool, code: string, message: string, batch: array<string, mixed>|null}

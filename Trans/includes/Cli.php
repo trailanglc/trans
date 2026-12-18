@@ -82,12 +82,14 @@ final class Cli {
 		$limit = isset( $assoc['limit'] ) ? (int) $assoc['limit'] : 5;
 		$limit = max( 1, min( 20, $limit ) );
 		$wait = max( 0, min( 300, (int) ( $assoc['wait'] ?? 0 ) ) );
+		Queue::mark_runner( Queue::SOURCE_CLI );
 		self::maintain_links();
-		TermJobs::run();
+		self::maintain_terms();
 		$next_links = time() + 10;
 		if ( $wait > 0 ) {
 			global $wpdb;
 			$deadline = time() + $wait;
+			$heartbeat = time() + 30;
 			// Poll one indexed query. Avoid reloading WordPress and writing options while idle.
 			while ( Queue::paused() || ! Jobs::has_claimable_now() ) {
 				if ( '' !== (string) $wpdb->last_error ) {
@@ -97,9 +99,13 @@ final class Cli {
 				if ( $remaining <= 0 ) {
 					return;
 				}
+				if ( time() >= $heartbeat ) {
+					Queue::mark_runner( Queue::SOURCE_CLI );
+					$heartbeat = time() + 30;
+				}
 				if ( time() >= $next_links ) {
 					self::maintain_links();
-					TermJobs::run();
+					self::maintain_terms();
 					$next_links = time() + 10;
 				}
 				sleep( min( 2, $remaining ) );
@@ -118,6 +124,14 @@ final class Cli {
 
 		foreach ( $results as $result ) {
 			\WP_CLI::log( sprintf( 'job %d %s %s', $result['id'], $result['status'], $result['code'] ) );
+		}
+	}
+	private static function maintain_terms(): void {
+		try {
+			TermJobs::run();
+		} catch ( \Throwable $e ) {
+			// A taxonomy/plugin/database error must not stop the post consumer.
+			error_log( 'Trans: taxonomy runner failed (' . get_class( $e ) . ')' );
 		}
 	}
 	private static function maintain_links(): void {

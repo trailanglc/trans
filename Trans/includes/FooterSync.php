@@ -78,7 +78,7 @@ final class FooterSync {
 		}
 
 		$page_meta = '';
-		$front     = (int) get_option( 'page_on_front' );
+		$front     = 'page' === get_option( 'show_on_front' ) ? (int) get_option( 'page_on_front' ) : 0;
 		if ( $front > 0 ) {
 			$page_meta = (string) get_post_meta( $front, '_footer', true );
 		}
@@ -166,7 +166,7 @@ final class FooterSync {
 		return array(
 			'ok'              => true,
 			'code'            => 'created',
-			'message'         => __( 'Đã tạo footer tiếng Anh (nháp). Bấm Xuất bản trên trang này để /en/ dùng bản Anh — không cần mở UX Builder.', 'trans' ),
+			'message'         => __( 'Đã tạo footer tiếng Anh (nháp). Bấm Xuất bản trên trang này để bản Anh dùng bản Anh — không cần mở UX Builder.', 'trans' ),
 			'source_block_id' => $source_id,
 			'target_block_id' => $target,
 			'job_status'      => 'draft',
@@ -265,7 +265,7 @@ final class FooterSync {
 		return array(
 			'ok'              => true,
 			'code'            => 'published',
-			'message'         => __( 'Đã xuất bản footer tiếng Anh. Khách /en/ sẽ dùng bản Anh (purge cache nếu có).', 'trans' ),
+			'message'         => __( 'Đã xuất bản footer tiếng Anh. Khách bản Anh sẽ dùng bản Anh (purge cache nếu có).', 'trans' ),
 			'source_block_id' => $source_id,
 			'target_block_id' => $target_id,
 			'job_status'      => 'publish',

@@ -250,18 +250,19 @@ global $wpdb;
 
 $permalink_before = (string) get_option( 'permalink_structure' );
 $front_before     = (string) get_option( 'show_on_front' );
-$real            = get_post( 334 );
-trans_m1_assert( $real instanceof WP_Post, 'bài 334 còn để đối chiếu' );
+$real_id = trans_m1_fixture( 'untouched', '<p>Nội dung đối chứng không được dịch.</p>' );
+pll_set_post_language( $real_id, 'vi' );
+$real = get_post( $real_id );
+trans_m1_assert( $real instanceof WP_Post, 'tạo bài đối chứng độc lập' );
 if ( $real instanceof WP_Post ) {
 	$content_before = (string) $real->post_content;
-	$targets_before = \Trans\Jobs::count_for_source( 334 );
-	$readiness      = ( new \Trans\PolylangLanguageMap() )->readiness();
+	$targets_before = \Trans\Jobs::count_for_source( $real_id );
+	$readiness = ( new \Trans\PolylangLanguageMap() )->readiness();
 	trans_m1_assert( ! empty( $readiness['ok'] ), 'Polylang đang chạy và đã có slug vi, en' );
-	trans_m1_assert( 'vi' === pll_get_post_language( 334, 'slug' ), 'bài 334 đang là nguồn tiếng Việt' );
-	$real_after = get_post( 334 );
-	trans_m1_assert( $real_after instanceof WP_Post && $content_before === (string) $real_after->post_content, 'bài 334 không bị sửa' );
-	trans_m1_assert( \Trans\Jobs::count_for_source( 334 ) === $targets_before, 'không tạo target cho bài 334' );
-	echo 'fixture_real_post=334' . "\n";
+	trans_m1_assert( 'vi' === pll_get_post_language( $real_id, 'slug' ), 'bài đối chứng là nguồn tiếng Việt' );
+	$real_after = get_post( $real_id );
+	trans_m1_assert( $real_after instanceof WP_Post && $content_before === (string) $real_after->post_content, 'bài đối chứng không bị sửa' );
+	trans_m1_assert( \Trans\Jobs::count_for_source( $real_id ) === $targets_before, 'không tạo target cho bài đối chứng' );
 }
 $foreign = trans_m1_fixture( 'notvi', '<p>Nhãn khác</p>' );
 pll_set_post_language( $foreign, 'en' );
@@ -307,6 +308,8 @@ $first_claim = \Trans\Jobs::claim();
 $second_claim = \Trans\Jobs::claim();
 trans_m1_assert( is_array( $first_claim ) && null === $second_claim, 'hai worker không claim cùng một job' );
 \Trans\Jobs::expire_lease( (int) $first_claim['id'] );
+trans_m1_assert( ! \Trans\Jobs::renew_claim( (int) $first_claim['id'], $first_claim['claim_token'] ), 'lease hết hạn không thể gia hạn lại' );
+trans_m1_assert( ! \Trans\Jobs::finish( $first_claim, \Trans\Jobs::COMPLETED, 'unexpected' ), 'lease hết hạn không thể báo thành công' );
 $worked = \Trans\Worker::run( 1 );
 trans_m1_assert( isset( $worked[0]['code'] ) && 'draft_created' === $worked[0]['code'], 'worker tạo nháp' );
 $draft_id = (int) ( $map->links[ $source_id ] ?? 0 );
@@ -384,6 +387,30 @@ $resumed_draft = isset( $map->links[ $interrupt_id ] ) ? get_post( (int) $map->l
 $GLOBALS['trans_m1_posts'][] = (int) ( $map->links[ $interrupt_id ] ?? 0 );
 trans_m1_assert( $resumed_draft instanceof WP_Post && ! str_contains( (string) $resumed_draft->post_content, '<!--trans-run:' ), 'nháp phục hồi đã bỏ dấu phiên và được liên kết' );
 echo 'fixture_interrupt_source=' . $interrupt_id . ' fixture_interrupt_draft=' . (int) ( $map->links[ $interrupt_id ] ?? 0 ) . "\n";
+
+// Crash immediately after Polylang link: resume creation, never create a fresh proposal.
+$linked_source = trans_m1_fixture( 'after-link-crash', '<p>Đã liên kết</p>' );
+$map->languages['vi'][ $linked_source ] = true;
+$linked_queue = \Trans\Enqueue::attempt( $linked_source, 1 );
+add_filter( 'trans_test_checkpoint', static fn( $action, $name ) => 'after_link' === $name ? 'abort' : $action, 10, 2 );
+$after_link = \Trans\Worker::run_job( (int) $linked_queue['job_id'] );
+remove_all_filters( 'trans_test_checkpoint' );
+$linked_draft = (int) ( $map->links[ $linked_source ] ?? 0 );
+$GLOBALS['trans_m1_posts'][] = $linked_draft;
+\Trans\Jobs::expire_lease( (int) $linked_queue['job_id'] );
+$after_link_resumed = \Trans\Worker::run_job( (int) $linked_queue['job_id'] );
+trans_m1_assert( 'interrupted' === $after_link['status'] && $linked_draft > 0, 'crash sau khi Polylang đã liên kết' );
+trans_m1_assert( 'draft_created' === $after_link_resumed['code'] && $linked_draft === (int) $map->links[$linked_source] && ! \Trans\Proposals::for_job( (int) $linked_queue['job_id'] ), 'resume after_link không gọi luồng proposal' );
+$limit_source = trans_m1_fixture( 'recovery-limit', '<p>Giới hạn phục hồi</p>' );
+$map->languages['vi'][ $limit_source ] = true;
+$limit_queue = \Trans\Enqueue::attempt( $limit_source, 1 );
+for ( $i = 0; $i <= \Trans\Jobs::MAX_AUTO_RETRIES; ++$i ) {
+	$claim = \Trans\Jobs::claim_id( (int) $limit_queue['job_id'] );
+	trans_m1_assert( is_array( $claim ), 'claim mô phỏng crash ' . $i );
+	\Trans\Jobs::expire_lease( (int) $limit_queue['job_id'] );
+}
+$limited = \Trans\Worker::run_job( (int) $limit_queue['job_id'] );
+trans_m1_assert( 'recovery_limit' === $limited['code'] && ! isset( $map->links[ $limit_source ] ), 'crash liên tục bị giới hạn, không tạo nháp' );
 
 $conflict_id = trans_m1_fixture( 'conflict', '<p>Xung đột</p>' );
 $decoy_id    = trans_m1_fixture( 'decoy', '<p>Bài khác</p>' );

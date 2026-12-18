@@ -55,7 +55,7 @@ final class LinkAdmin {
 				break;
 			case 'resume':
 				update_option( LinkSync::OPTION_AUTO, 1, false );
-				LinkSync::request_scan( LinkSync::AUTO );
+				LinkSync::request_auto_scan();
 				break;
 			default:
 				wp_die( 'Thao tác không hợp lệ.' );
@@ -123,6 +123,8 @@ final class LinkAdmin {
 		$request = get_option( LinkSync::OPTION_REQUEST, array() );
 		$progress = get_option( LinkSync::OPTION_PROGRESS, array() );
 		$in_progress = empty( $progress['finished'] ) || ( $progress['token'] ?? '' ) !== ( $request['token'] ?? '' );
+		$term_progress = get_option( TermJobs::LINK_PROGRESS, array() );
+		$term_pending = TermJobs::links_pending();
 		$notice = sanitize_key( wp_unslash( $_GET['notice'] ?? '' ) );
 		if ( in_array( $notice, array( 'scan','sync','pause','resume' ), true ) ) {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html( match ( $notice ) {
@@ -142,10 +144,17 @@ final class LinkAdmin {
 		echo '</div>';
 		echo '<section class="trans-links-panel"><div class="trans-links-toolbar"><div><h2>Danh sách liên kết</h2><p data-links-summary data-last-run="' . esc_attr( (string) get_option( LinkSync::OPTION_LAST_RUN, '' ) ) . '">';
 		echo $query_error ? 'Không truy vấn được chỉ mục.' : esc_html( sprintf( '%d bài chờ rà · %s', (int) $waiting, $in_progress ? 'Đang lập chỉ mục đến ID #' . (int) ( $progress['cursor'] ?? 0 ) : 'Đã lập chỉ mục' ) );
+		if ( TermJobs::ready() ) {
+			echo ' · ' . esc_html( $term_pending ? 'Đang rà mô tả danh mục/thẻ' : sprintf( 'Đã rà %d mô tả danh mục/thẻ · %d link đã đổi · %d đề xuất trong lần rà · %d link chưa đủ điều kiện · %d xung đột', (int) ( $term_progress['scanned'] ?? 0 ), (int) ( $term_progress['changed'] ?? 0 ), (int) ( $term_progress['ready'] ?? 0 ), (int) ( $term_progress['unresolved'] ?? 0 ), (int) ( $term_progress['conflicts'] ?? 0 ) ) );
+		}
 		echo ' · Lần chạy nền gần nhất (UTC) ' . esc_html( (string) get_option( LinkSync::OPTION_LAST_RUN, 'Chưa chạy' ) ) . '</p></div><div class="trans-links-actions">';
 		self::form( 'scan', 'Rà soát toàn bộ', false );
 		self::form( 'sync', 'Đồng bộ toàn bộ', true );
 		echo '<a class="button" href="' . esc_url( self::url( array( 'status' => $filter ) ) ) . '">Làm mới</a></div></div>';
+		$term_error = get_option( TermJobs::LINK_ERROR, '' );
+		if ( $term_error ) {
+			echo '<p class="notice notice-error inline">' . esc_html( 'Lỗi rà mô tả danh mục/thẻ: ' . ( is_array( $term_error ) ? ( $term_error['code'] ?? 'unknown' ) . ' · thử lại sau ' . gmdate( 'H:i:s', (int) ( $term_error['retry_at'] ?? 0 ) ) . ' UTC' : $term_error ) ) . '</p>';
+		}
 		$runner_error = get_option( LinkSync::OPTION_ERROR, '' );
 		if ( $runner_error ) {
 			echo '<p class="notice notice-error inline">' . esc_html( 'Lỗi lập chỉ mục: ' . $runner_error ) . '</p>';

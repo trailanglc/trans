@@ -133,15 +133,11 @@ final class ClassicHtml {
 			return substr( $input, $offset, $end + 3 - $offset );
 		}
 
-		if ( 1 === preg_match( '/^<(script|style)\b/i', substr( $input, $offset ), $matches ) ) {
-			$close = '</' . $matches[1];
-			$end   = stripos( $input, $close, $offset + strlen( $matches[0] ) );
-			if ( false === $end ) {
+		if ( 1 === preg_match( '/^<(script|style|pre|code|textarea|template|xmp)\b/i', substr( $input, $offset ), $matches ) ) {
+			if ( 1 !== preg_match( '~</' . preg_quote( $matches[1], '~' ) . '\s*>~i', $input, $end, PREG_OFFSET_CAPTURE, $offset + strlen( $matches[0] ) ) ) {
 				return substr( $input, $offset );
 			}
-			$gt = strpos( $input, '>', $end );
-
-			return substr( $input, $offset, ( false === $gt ? $length : $gt + 1 ) - $offset );
+			return substr( $input, $offset, $end[0][1] + strlen( $end[0][0] ) - $offset );
 		}
 
 		$index = $offset + 1;

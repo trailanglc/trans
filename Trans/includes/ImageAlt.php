@@ -37,18 +37,27 @@ final class ImageAlt {
 		if ( ! $attachment instanceof \WP_Post ) {
 			return $attr;
 		}
-        $map = array();
-        $post = get_post();
-        if ( $post instanceof \WP_Post && ( ! function_exists( 'pll_get_post_language' ) || ! pll_get_post_language( (int) $post->ID, 'slug' ) || 'en' === pll_get_post_language( (int) $post->ID, 'slug' ) ) ) {
-            $map = get_post_meta( (int) $post->ID, self::META, true );
-        }
-        // Taxonomy archive description shortcodes reuse attachment IDs from VI, but never mutate media globally.
-        $term = get_queried_object();
-        if ( $term instanceof \WP_Term && function_exists( 'pll_get_term_language' ) && 'en' === pll_get_term_language( $term->term_id, 'slug' ) ) {
-            $term_map = get_term_meta( $term->term_id, self::META, true );
-            if ( is_array( $term_map ) ) { $map = ( is_array( $map ) ? $map : array() ) + $term_map; }
-        }
-        if ( ! is_array( $map ) ) { return $attr; }
+		// An EN map must not leak onto a VI page through shared media or a stale global post.
+		$language = function_exists( 'pll_current_language' ) ? pll_current_language( 'slug' ) : false;
+		if ( ! ( defined( 'WP_CLI' ) && WP_CLI ) && ! is_admin() && $language && 'en' !== $language ) {
+			return $attr;
+		}
+		$map = array();
+		$post = get_post();
+		if ( $post instanceof \WP_Post && function_exists( 'pll_get_post_language' ) && 'en' === pll_get_post_language( (int) $post->ID, 'slug' ) ) {
+			$map = get_post_meta( (int) $post->ID, self::META, true );
+		}
+		// Taxonomy archive description shortcodes reuse attachment IDs without mutating the media globally.
+		$term = get_queried_object();
+		if ( $term instanceof \WP_Term && function_exists( 'pll_get_term_language' ) && 'en' === pll_get_term_language( $term->term_id, 'slug' ) ) {
+			$term_map = get_term_meta( $term->term_id, self::META, true );
+			if ( is_array( $term_map ) ) {
+				$map = ( is_array( $map ) ? $map : array() ) + $term_map;
+			}
+		}
+		if ( ! is_array( $map ) ) {
+			return $attr;
+		}
 		$aid = (int) $attachment->ID;
 		$key = (string) $aid;
 		if ( ! array_key_exists( $aid, $map ) && ! array_key_exists( $key, $map ) ) {
@@ -181,17 +190,33 @@ final class ImageAlt {
 				),
 			);
 		}
-		if ( 1 !== preg_match( '/^(.*?\salt\s*=\s*)(["\'])(.*?)(\2)(.*)$/is', $tag, $m ) ) {
-			// Không có alt — giữ nguyên (WP/theme có thể bổ sung sau).
-			return array(
-				array(
-					'type'  => 'raw',
-					'value' => $tag,
-				),
-			);
+		// Lex attributes, rather than matching "alt=" inside a quoted data/title attribute.
+		$pattern = <<<'REGEX'
+/\G\s+([^\s=\/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/
+REGEX;
+		$offset = 4;
+		$start = null;
+		$end = null;
+		$inner = '';
+		while ( 1 === preg_match( $pattern, $tag, $m, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL, $offset ) ) {
+			$offset += strlen( $m[0][0] );
+			if ( 'alt' !== strtolower( $m[1][0] ) ) {
+				continue;
+			}
+			$quoted = null !== $m[2][0] ? $m[2] : $m[3];
+			if ( null !== $quoted[0] ) {
+				$start = $quoted[1] - 1;
+				$end = $quoted[1] + strlen( $quoted[0] ) + 1;
+				$inner = self::decode_attr( $quoted[0] );
+			} elseif ( null !== $m[4][0] ) {
+				$start = $m[4][1];
+				$end = $start + strlen( $m[4][0] );
+				$inner = self::decode_attr( $m[4][0] );
+			}
+			break;
 		}
-		$inner = self::decode_attr( $m[3] );
-		if ( ! self::should_translate( $inner ) ) {
+
+		if ( null === $start || null === $end || ! self::should_translate( $inner ) ) {
 			return array(
 				array(
 					'type'  => 'raw',
@@ -204,7 +229,7 @@ final class ImageAlt {
 		return array(
 			array(
 				'type'  => 'raw',
-				'value' => $m[1] . '"',
+				'value' => substr( $tag, 0, $start ) . '"',
 			),
 			array(
 				'type'  => 'alt',
@@ -213,7 +238,7 @@ final class ImageAlt {
 			),
 			array(
 				'type'  => 'raw',
-				'value' => '"' . $m[5],
+				'value' => '"' . substr( $tag, $end ),
 			),
 		);
 	}
